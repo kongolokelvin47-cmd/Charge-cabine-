@@ -19,6 +19,7 @@ export default function Home() {
   const [prob, setProb] = useState({ nom_complet: "", adresse: "", telephone: "", description: "" });
   const [photo1, setPhoto1] = useState<string>("");
   const [photo2, setPhoto2] = useState<string>("");
+  const [photoFiles, setPhotoFiles] = useState<{ f1: File | null, f2: File | null }>({ f1: null, f2: null });
   const [codeActivation, setCodeActivation] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -57,34 +58,60 @@ export default function Home() {
   const retires = deposits.filter(d => d.statut === "retire").length;
   const problemes = deposits.filter(d => d.statut === "probleme").length;
 
-  // Argent du JOUR seulement - correction
   const argentJour = deposits.filter(d => {
     const today = new Date().toDateString();
     return new Date(d.heure_depot).toDateString() === today;
   }).reduce((s, d) => s + (d.prix || 0), 0);
 
+  // --- PHOTOS VRAIES - SUPABASE STORAGE ---
   const handlePhoto = (e: any, num: 1 | 2) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    if (num === 1) setPhoto1(url); else setPhoto2(url);
+    const preview = URL.createObjectURL(file);
+    if (num === 1) {
+      setPhoto1(preview);
+      setPhotoFiles(p => ({ ...p, f1: file }));
+    } else {
+      setPhoto2(preview);
+      setPhotoFiles(p => ({ ...p, f2: file }));
+    }
   };
 
-  // DÉPÔT
+  const uploadPhoto = async (file: File, jetonValue: string, num: number) => {
+    const ext = file.name.split(".").pop() || "jpg";
+    const fileName = `${cabineCode}_${jetonValue}_${num}_${Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from("cabine-photos").upload(fileName, file, { upsert: true });
+    if (error) throw error;
+    const { data } = supabase.storage.from("cabine-photos").getPublicUrl(fileName);
+    return data.publicUrl;
+  };
+
+  // --- DÉPÔT AVEC UPLOAD ---
   const handleDepot = async () => {
     if (estBloque) return alert("⏰ Essai de 10 jours terminé. Active ton abonnement pour continuer.");
     if (!nom.trim() || !jeton.trim()) return alert("Nom + N° Jeton obligatoires");
-    // Anti-doublon : même jeton encore en charge
+    if (!photoFiles.f1 || !photoFiles.f2) return alert("📸 Prends les 2 photos de l'objet. C'est obligatoire pour la sécurité.");
     const doublon = deposits.find(d => d.jeton === jeton.trim() && d.statut === "en_charge");
     if (doublon) return alert(`Jeton N°${jeton} déjà en charge pour ${doublon.nom_client}. Choisis un autre jeton.`);
     setLoading(true);
-    const { error } = await supabase.from("cabine_deposits").insert({
-      cabine_code: cabineCode, nom_client: nom.trim(), jeton: jeton.trim(), type_objet: typeObjet, prix: Number(prix || 0), statut: "en_charge", photo1, photo2
-    }).select().single();
+    try {
+      const url1 = await uploadPhoto(photoFiles.f1, jeton.trim(), 1);
+      const url2 = await uploadPhoto(photoFiles.f2, jeton.trim(), 2);
+      const { error } = await supabase.from("cabine_deposits").insert({
+        cabine_code: cabineCode, nom_client: nom.trim(), jeton: jeton.trim(),
+        type_objet: typeObjet, prix: Number(prix || 0), statut: "en_charge",
+        photo1: url1, photo2: url2
+      }).select().single();
+      if (error) throw error;
+      await supabase.from("cabine_journal").insert({ cabine_code: cabineCode, action: "depot", jeton: jeton.trim(), type_objet: typeObjet, nom_client: nom.trim() });
+      setNom(""); setJeton(""); setPrix(""); setPhoto1(""); setPhoto2("");
+      setPhotoFiles({ f1: null, f2: null });
+      setTab("accueil"); load();
+      alert("✅ Dépôt enregistré avec 2 photos !");
+    } catch (e: any) {
+      alert("Erreur upload : " + e.message);
+    }
     setLoading(false);
-    if (error) return alert(error.message);
-    await supabase.from("cabine_journal").insert({ cabine_code: cabineCode, action: "depot", jeton: jeton.trim(), type_objet: typeObjet, nom_client: nom.trim() });
-    setNom(""); setJeton(""); setPrix(""); setPhoto1(""); setPhoto2(""); setTab("accueil"); load();
   };
 
   // RETRAIT
@@ -104,24 +131,25 @@ export default function Home() {
     setShowProbleme(false); setSelected(null); setProb({ nom_complet: "", adresse: "", telephone: "", description: "" }); load();
   };
 
-  // ACTIVER ABONNEMENT - codes démo : CAB7 pour 7j, CAB30 pour 30j
+  // ACTIVER ABONNEMENT - VRAIS CODES DG
   const activerAbonnement = async () => {
     const code = codeActivation.trim().toUpperCase();
-    let jours = 0;
-    if (code === "CAB7") jours = 7;
-    if (code === "CAB30") jours = 30;
-    if (jours === 0) return alert("Code invalide. Demande ton code après paiement Mobile Money.");
+    if (!code) return alert("Entre ton code d'activation");
+    const { data: codeRow, error } = await supabase.from("cabine_codes").select("*").eq("code", code).eq("statut", "disponible").single();
+    if (error || !codeRow) return alert("❌ Code invalide ou déjà utilisé. Vérifie le code que le DG t'a envoyé sur WhatsApp.");
+    await supabase.from("cabine_codes").update({ statut: "utilise", utilise_par: cabineCode, utilise_le: new Date().toISOString() }).eq("id", codeRow.id);
+    const jours = codeRow.duree_jours;
     await supabase.from("cabine_accounts").update({
       statut: "abonne",
       abonnement_fin: new Date(Date.now() + jours * 24 * 60 * 60 * 1000).toISOString()
     }).eq("cabine_code", cabineCode);
-    alert(`Abonnement ${jours} jours activé !`);
+    alert(`✅ Abonnement ${jours} jours activé !`);
     setCodeActivation(""); checkTrial();
   };
 
   const filtered = deposits.filter(d => search === "" || d.jeton.includes(search));
   const lampe = (s: string) => s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème";
-  // ÉCRAN BLOQUÉ APRÈS ESSAI
+    // ÉCRAN BLOQUÉ APRÈS ESSAI
   if (estBloque && tab !== "compte") {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: 16, paddingBottom: 90 }}>
@@ -136,9 +164,9 @@ export default function Home() {
           <div style={card("#F0FDF4")}><b>15.000 FC</b><div>30 jours</div><div style={{ fontSize: 12 }}>500 FC / jour -30%</div></div>
         </div>
         <label style={{ marginTop: 12, display: "block" }}>Code d'activation après paiement</label>
-        <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Ex: CAB30 - démo" />
+        <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Entre le code reçu sur WhatsApp" />
         <button style={bigBtn("#16A34A")} onClick={activerAbonnement}>✅ ACTIVER MON ABONNEMENT</button>
-        <p style={{ fontSize: 12, textAlign: "center" }}>Paiement : Orange Money / Airtel Money / M-Pesa<br />Code démo : CAB7 = 7j, CAB30 = 30j</p>
+        <p style={{ fontSize: 12, textAlign: "center" }}>Paiement : Orange Money / Airtel Money / M-Pesa</p>
         <button style={smallBtn} onClick={() => setTab("compte")}>Voir mes objets en lecture seule</button>
       </div>
     );
@@ -151,7 +179,6 @@ export default function Home() {
         <span style={{ fontSize: 12, background: "#DCFCE7", padding: "4px 8px", borderRadius: 20 }}>● En ligne</span>
       </div>
 
-      {/* BANDEAU ESSAI 10 JOURS */}
       {estAbonne ? (
         <div style={{ background: "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>✅ Abonné - Fin : {account?.abonnement_fin ? new Date(account.abonnement_fin).toLocaleDateString("fr-FR") : ""}</div>
       ) : (
@@ -201,11 +228,11 @@ export default function Home() {
           </div>
           <label style={{ marginTop: 12, display: "block" }}>Prix (FC) - optionnel</label><input style={input} value={prix} onChange={e => setPrix(e.target.value)} placeholder="Ex: 1000" inputMode="numeric" />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <label style={card("#FFF7ED")}>📸 Photo 1<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 1)} style={{ width: "100%" }} />{photo1 && <img src={photo1} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}</label>
-            <label style={card("#FFF7ED")}>📸 Photo 2<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 2)} style={{ width: "100%" }} />{photo2 && <img src={photo2} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}</label>
+            <label style={card("#FFF7ED")}>📸 Photo 1 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 1)} style={{ width: "100%" }} />{photo1 && <img src={photo1} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}</label>
+            <label style={card("#FFF7ED")}>📸 Photo 2 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 2)} style={{ width: "100%" }} />{photo2 && <img src={photo2} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}</label>
           </div>
           <p style={{ fontSize: 12, color: "#64748B" }}>Heure de dépôt : automatique - {new Date().toLocaleTimeString("fr-FR")}</p>
-          <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>{loading ? "Enregistrement..." : "✅ ENREGISTRER LE DÉPÔT"}</button>
+          <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>{loading ? "Upload des photos..." : "✅ ENREGISTRER LE DÉPÔT"}</button>
         </div>
       )}
 
@@ -248,7 +275,7 @@ export default function Home() {
       {tab === "compte" && (
         <div><h2>Mon compte</h2>
           <div style={card("#fff")}>Cabine : <b>{cabineCode}</b><br />Ouverture : {account ? new Date(account.date_ouverture).toLocaleDateString("fr-FR") : "-"}<br />Fin essai : {dateFinEssai}<br />Statut : <b>{estAbonne ? "Abonné ✅" : estBloque ? "Expiré ⏰" : `Essai - ${joursRestants} jours restants`}</b></div>
-          <label>Code d'activation</label><input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="CAB7 ou CAB30" />
+          <label>Code d'activation</label><input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Entre le code reçu sur WhatsApp" />
           <button style={bigBtn("#16A34A")} onClick={activerAbonnement}>Activer</button>
           <p style={{ fontSize: 12 }}>Données conservées +3 mois. Aucune suppression manuelle.</p>
         </div>
