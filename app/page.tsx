@@ -3,65 +3,67 @@ import { useEffect, useState } from "react";
 import { supabase, Deposit } from "../lib/supabase";
 
 const TYPES = ["Téléphone", "Batterie", "Ventilo", "Ordinateur", "Powerbank", "Autre"];
+const PACKS = [
+  { unites: 50, prix: 5000 },
+  { unites: 100, prix: 10000 },
+  { unites: 150, prix: 15000 },
+  { unites: 200, prix: 20000 },
+  { unites: 300, prix: 30000 },
+];
+const NUMERO_DG = "0825888889";
 
-// --- RESPONSIVE : 1 seul endroit pour gérer toutes les tailles ---
-const WRAP: any = {
-  width: "100%",
-  maxWidth: "min(480px, 100%)",
-  margin: "0 auto",
-  padding: "clamp(10px, 3vw, 16px)",
-  paddingBottom: "calc(92px + env(safe-area-inset-bottom))",
-  boxSizing: "border-box",
-};
-const WRAP_BLOCKED: any = {
-  width: "100%",
-  maxWidth: "min(480px, 100%)",
-  margin: "0 auto",
-  padding: "clamp(10px, 3vw, 16px)",
-  paddingBottom: "calc(20px + env(safe-area-inset-bottom))",
-  boxSizing: "border-box",
-};
+type ObjetForm = { id: number; jeton: string; typeObjet: string; prix: string; photo1: string; photo2: string; f1: File | null; f2: File | null; };
+const newObjet = (id: number): ObjetForm => ({ id, jeton: "", typeObjet: "Téléphone", prix: "", photo1: "", photo2: "", f1: null, f2: null });
+const WRAP: any = { width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: "clamp(10px, 3vw, 16px)", paddingBottom: "calc(92px + env(safe-area-inset-bottom))", boxSizing: "border-box" };
 
 export default function Home() {
   const [cabineCode, setCabineCode] = useState("CAB-001");
   const [deposits, setDeposits] = useState<Deposit[]>([]);
   const [journal, setJournal] = useState<any[]>([]);
-  const [tab, setTab] = useState<"accueil" | "depot" | "recherche" | "carnet" | "journal" | "compte">("accueil");
+  const [tab, setTab] = useState<"accueil" | "depot" | "recherche" | "carnet" | "journal" | "compte" | "notifs">("accueil");
   const [nom, setNom] = useState("");
-  const [jeton, setJeton] = useState("");
-  const [typeObjet, setTypeObjet] = useState("Téléphone");
-  const [prix, setPrix] = useState("");
+  const [objets, setObjets] = useState<ObjetForm[]>([newObjet(1)]);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Deposit | null>(null);
   const [showProbleme, setShowProbleme] = useState(false);
   const [prob, setProb] = useState({ nom_complet: "", adresse: "", telephone: "", description: "" });
-  const [photo1, setPhoto1] = useState<string>("");
-  const [photo2, setPhoto2] = useState<string>("");
-  const [photoFiles, setPhotoFiles] = useState<{ f1: File | null, f2: File | null }>({ f1: null, f2: null });
   const [codeActivation, setCodeActivation] = useState("");
   const [loading, setLoading] = useState(false);
 
+  // --- COMPTE + ESSAI 5 JOURS ---
   const [account, setAccount] = useState<any>(null);
-  const [joursRestants, setJoursRestants] = useState(10);
+  const [joursEssaiRestants, setJoursEssaiRestants] = useState(5);
   const [dateFinEssai, setDateFinEssai] = useState("");
+  const unitesRestantes = account?.unites_restantes ?? 10;
+  const unitesTotales = account?.unites_totales || 10;
+  const pctConsomme = unitesTotales > 0 ? Math.round(((unitesTotales - unitesRestantes) / unitesTotales) * 100) : 0;
+  const essaiExpire = account && joursEssaiRestants <= 0 && !account?.a_achete;
+  const estBloque = account && (unitesRestantes <= 0 || essaiExpire);
 
-  const checkTrial = async () => {
+  // --- NOTIFICATIONS ---
+  const [notifs, setNotifs] = useState<any[]>([]);
+  const nbNonLues = notifs.filter(n => !n.lu).length;
+
+  // --- PAIEMENT NUMÉRO PERSONNEL ---
+  const [packChoisi, setPackChoisi] = useState<{ unites: number; prix: number } | null>(null);
+  const [numeroPayeur, setNumeroPayeur] = useState("");
+  const [refTransaction, setRefTransaction] = useState("");
+  const [paiementEnvoye, setPaiementEnvoye] = useState(false);
+
+  const checkAccount = async () => {
     let { data } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", cabineCode).single();
     if (!data) {
-      const { data: nouveau } = await supabase.from("cabine_accounts").insert({ cabine_code: cabineCode, nom_cabine: "Ma Cabine" }).select().single();
+      const { data: nouveau } = await supabase.from("cabine_accounts").insert({ cabine_code: cabineCode, nom_cabine: "Ma Cabine", unites_restantes: 10, unites_totales: 10 }).select().single();
       data = nouveau;
     }
     if (data) {
       setAccount(data);
-      setDateFinEssai(new Date(data.trial_end).toLocaleDateString("fr-FR"));
-      const reste = Math.ceil((new Date(data.trial_end).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-      setJoursRestants(Math.max(0, reste));
+      // Essai 5 jours : si trial_end vide, on prend date_ouverture + 5 jours
+      const fin = data.trial_end ? new Date(data.trial_end) : new Date(new Date(data.created_at || Date.now()).getTime() + 5 * 24 * 60 * 60 * 1000);
+      setDateFinEssai(fin.toLocaleDateString("fr-FR"));
+      setJoursEssaiRestants(Math.max(0, Math.ceil((fin.getTime() - Date.now()) / (1000 * 60 * 60 * 24))));
     }
   };
-
-  const estBloque = account && joursRestants <= 0 && account.statut !== "abonne";
-  // CORRECTION : si l'abonnement est expiré, il n'est plus considéré comme abonné
-  const estAbonne = account?.statut === "abonne" && (!account?.abonnement_fin || new Date(account.abonnement_fin).getTime() > Date.now());
 
   const load = async () => {
     const { data } = await supabase.from("cabine_deposits").select("*").eq("cabine_code", cabineCode).order("heure_depot", { ascending: false });
@@ -70,25 +72,55 @@ export default function Home() {
     if (j) setJournal(j);
   };
 
-  useEffect(() => { checkTrial(); load(); }, [cabineCode]);
+  const loadNotifs = async () => {
+    const { data } = await supabase.from("cabine_notifications").select("*").eq("cabine_code", cabineCode).order("created_at", { ascending: false }).limit(30);
+    if (data) setNotifs(data);
+  };
+
+  const envoyerNotif = async (titre: string, message: string, type: string) => {
+    await supabase.from("cabine_notifications").insert({ cabine_code: cabineCode, titre, message, type });
+    loadNotifs();
+  };
+
+  useEffect(() => { checkAccount(); load(); loadNotifs(); }, [cabineCode]);
+
+  // Alerte auto - une seule fois par seuil
+  useEffect(() => {
+    if (!account || notifs.length === 0) return;
+    if (pctConsomme >= 90 && pctConsomme < 100 && !notifs.some(n => n.titre === "⚠️ 90% consommé")) {
+      envoyerNotif("⚠️ 90% consommé", `Tu as consommé 90% de tes unités. Il ne te reste que ${unitesRestantes} unités. Achète un pack pour ne pas être bloqué.`, "alerte");
+    }
+    if (pctConsomme >= 80 && pctConsomme < 90 && !notifs.some(n => n.titre === "Attention 80%")) {
+      envoyerNotif("Attention 80%", `Tu as consommé 80% de tes unités. Il te reste ${unitesRestantes} unités.`, "alerte");
+    }
+    if (pctConsomme >= 50 && pctConsomme < 80 && !notifs.some(n => n.titre === "📊 50% consommé")) {
+      envoyerNotif("📊 50% consommé", `Tu as consommé la moitié de tes unités. Il te reste ${unitesRestantes} unités.`, "info");
+    }
+  }, [pctConsomme, account]);
+
+  const marquerLues = async () => {
+    await supabase.from("cabine_notifications").update({ lu: true }).eq("cabine_code", cabineCode).eq("lu", false);
+    loadNotifs();
+  };
 
   const enCharge = deposits.filter(d => d.statut === "en_charge").length;
   const retires = deposits.filter(d => d.statut === "retire").length;
   const problemes = deposits.filter(d => d.statut === "probleme").length;
+  const argentJour = deposits.filter(d => new Date(d.heure_depot).toDateString() === new Date().toDateString()).reduce((s, d) => s + (d.prix || 0), 0);
 
-  const argentJour = deposits.filter(d => {
-    const today = new Date().toDateString();
-    return new Date(d.heure_depot).toDateString() === today;
-  }).reduce((s, d) => s + (d.prix || 0), 0);
-
-  const handlePhoto = (e: any, num: 1 | 2) => {
+  const updateObjet = (id: number, patch: Partial<ObjetForm>) => setObjets(list => list.map(o => o.id === id ? { ...o, ...patch } : o));
+  const ajouterObjet = () => {
+    if (objets.length >= 5) return alert("Max 5 objets par client");
+    setObjets(list => [...list, newObjet(Date.now())]);
+  };
+  const retirerObjet = (id: number) => { if (objets.length > 1) setObjets(list => list.filter(o => o.id !== id)); };
+  const handlePhoto = (id: number, e: any, num: 1 | 2) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const preview = URL.createObjectURL(file);
-    if (num === 1) { setPhoto1(preview); setPhotoFiles(p => ({ ...p, f1: file })); }
-    else { setPhoto2(preview); setPhotoFiles(p => ({ ...p, f2: file })); }
+    if (num === 1) updateObjet(id, { photo1: preview, f1: file });
+    else updateObjet(id, { photo2: preview, f2: file });
   };
-
   const uploadPhoto = async (file: File, jetonValue: string, num: number) => {
     const ext = file.name.split(".").pop() || "jpg";
     const fileName = `${cabineCode}_${jetonValue}_${num}_${Date.now()}.${ext}`;
@@ -99,27 +131,32 @@ export default function Home() {
   };
 
   const handleDepot = async () => {
-    if (estBloque) return alert("⏰ Essai de 10 jours terminé. Active ton abonnement pour continuer.");
-    if (!nom.trim() || !jeton.trim()) return alert("Nom + N° Jeton obligatoires");
-    if (!photoFiles.f1 || !photoFiles.f2) return alert("📸 Prends les 2 photos de l'objet. C'est obligatoire pour la sécurité.");
-    const doublon = deposits.find(d => d.jeton === jeton.trim() && d.statut === "en_charge");
-    if (doublon) return alert(`Jeton N°${jeton} déjà en charge pour ${doublon.nom_client}. Choisis un autre jeton.`);
+    if (estBloque) return alert("⏰ Essai de 5 jours terminé ou plus d'unités. Achète un pack.");
+    if (!nom.trim()) return alert("Nom du client obligatoire");
+    if (unitesRestantes < objets.length) return alert(`Tu as ${unitesRestantes} unités, mais tu veux déposer ${objets.length} objets.`);
+    for (const o of objets) {
+      if (!o.jeton.trim()) return alert("Chaque objet doit avoir un N° Jeton");
+      if (!o.f1 || !o.f2) return alert(`Objet Jeton N°${o.jeton} : prends les 2 photos`);
+      const doublon = deposits.find(d => d.jeton === o.jeton.trim() && d.statut === "en_charge");
+      if (doublon) return alert(`Jeton N°${o.jeton} déjà en charge pour ${doublon.nom_client}`);
+    }
     setLoading(true);
     try {
-      const url1 = await uploadPhoto(photoFiles.f1, jeton.trim(), 1);
-      const url2 = await uploadPhoto(photoFiles.f2, jeton.trim(), 2);
-      const { error } = await supabase.from("cabine_deposits").insert({
-        cabine_code: cabineCode, nom_client: nom.trim(), jeton: jeton.trim(),
-        type_objet: typeObjet, prix: Number(prix || 0), statut: "en_charge",
-        photo1: url1, photo2: url2
-      }).select().single();
-      if (error) throw error;
-      await supabase.from("cabine_journal").insert({ cabine_code: cabineCode, action: "depot", jeton: jeton.trim(), type_objet: typeObjet, nom_client: nom.trim() });
-      setNom(""); setJeton(""); setPrix(""); setPhoto1(""); setPhoto2("");
-      setPhotoFiles({ f1: null, f2: null });
-      setTab("accueil"); load();
-      alert("✅ Dépôt enregistré avec 2 photos !");
-    } catch (e: any) { alert("Erreur upload : " + e.message); }
+      const groupeId = `GRP-${Date.now()}`;
+      for (const o of objets) {
+        const url1 = await uploadPhoto(o.f1!, o.jeton.trim(), 1);
+        const url2 = await uploadPhoto(o.f2!, o.jeton.trim(), 2);
+        await supabase.from("cabine_deposits").insert({ cabine_code: cabineCode, nom_client: nom.trim(), jeton: o.jeton.trim(), type_objet: o.typeObjet, prix: Number(o.prix || 0), statut: "en_charge", photo1: url1, photo2: url2, groupe_id: groupeId });
+        await supabase.from("cabine_journal").insert({ cabine_code: cabineCode, action: "depot", jeton: o.jeton.trim(), type_objet: o.typeObjet, nom_client: nom.trim() });
+      }
+      const nouveauReste = unitesRestantes - objets.length;
+      await supabase.from("cabine_accounts").update({ unites_restantes: nouveauReste }).eq("cabine_code", cabineCode);
+      const nouveauPct = Math.round(((unitesTotales - nouveauReste) / unitesTotales) * 100);
+      if (nouveauPct >= 90) await envoyerNotif("⚠️ 90% consommé", `Tu as consommé ${nouveauPct}% de tes unités. Il ne te reste que ${nouveauReste} unités.`, "alerte");
+      else if (nouveauPct >= 50) await envoyerNotif("📊 50% consommé", `Tu as consommé la moitié de tes unités. Il te reste ${nouveauReste} unités.`, "info");
+      setNom(""); setObjets([newObjet(1)]); setTab("accueil"); checkAccount(); load(); loadNotifs();
+      alert(`✅ ${objets.length} objet(s) pour ${nom} ! Il te reste ${nouveauReste} unités.`);
+    } catch (e: any) { alert("Erreur : " + e.message); }
     setLoading(false);
   };
 
@@ -138,39 +175,62 @@ export default function Home() {
     setShowProbleme(false); setSelected(null); setProb({ nom_complet: "", adresse: "", telephone: "", description: "" }); load();
   };
 
+  // --- PAIEMENT SUR NUMÉRO PERSONNEL 0825888889 ---
+  const demanderPaiement = async () => {
+    if (!packChoisi) return alert("Choisis d'abord un pack");
+    if (!numeroPayeur.trim()) return alert("Mets le numéro qui a payé");
+    if (!refTransaction.trim()) return alert("Mets le code de transaction reçu par SMS");
+    const { error } = await supabase.from("cabine_paiements").insert({
+      cabine_code: cabineCode,
+      pack_unites: packChoisi.unites,
+      pack_prix: packChoisi.prix,
+      numero_payeur: numeroPayeur.trim(),
+      reference_transaction: refTransaction.trim().toUpperCase(),
+    });
+    if (error) return alert("Erreur : " + error.message);
+    await envoyerNotif("🕐 Paiement en attente", `Tu as demandé ${packChoisi.unites} unités (${packChoisi.prix.toLocaleString()} FC). Le DG vérifie ton paiement ${refTransaction.trim().toUpperCase()} sur ${NUMERO_DG}.`, "achat");
+    setPaiementEnvoye(true);
+    setNumeroPayeur(""); setRefTransaction("");
+    alert("✅ Demande envoyée ! Attends que le DG valide. Tu recevras tes unités.");
+    loadNotifs();
+  };
+
   const activerAbonnement = async () => {
     const code = codeActivation.trim().toUpperCase();
     if (!code) return alert("Entre ton code d'activation");
     const { data: codeRow, error } = await supabase.from("cabine_codes").select("*").eq("code", code).eq("statut", "disponible").single();
-    if (error || !codeRow) return alert("❌ Code invalide ou déjà utilisé. Vérifie le code que le DG t'a envoyé sur 【entity-WhatsApp¦canonical_name=WhatsApp】.");
+    if (error || !codeRow) return alert("❌ Code invalide ou déjà utilisé.");
     await supabase.from("cabine_codes").update({ statut: "utilise", utilise_par: cabineCode, utilise_le: new Date().toISOString() }).eq("id", codeRow.id);
-    const jours = codeRow.duree_jours;
-    // CORRECTION : si l'abonnement n'est pas encore fini, on ajoute les jours à la fin actuelle
-    const base = account?.abonnement_fin && new Date(account.abonnement_fin).getTime() > Date.now() ? new Date(account.abonnement_fin).getTime() : Date.now();
-    await supabase.from("cabine_accounts").update({ statut: "abonne", abonnement_fin: new Date(base + jours * 24 * 60 * 60 * 1000).toISOString() }).eq("cabine_code", cabineCode);
-    alert(`✅ Abonnement ${jours} jours activé !`);
-    setCodeActivation(""); checkTrial();
+    const ajout = codeRow.nb_unites || 50;
+    await supabase.from("cabine_accounts").update({ unites_restantes: unitesRestantes + ajout, unites_totales: (account?.unites_totales || 0) + ajout, a_achete: true }).eq("cabine_code", cabineCode);
+    await envoyerNotif("✅ Achat réussi", `Pack de ${ajout} unités activé (${codeRow.prix_fc?.toLocaleString()} FC). Tu as maintenant ${unitesRestantes + ajout} unités. Merci !`, "achat");
+    alert(`✅ +${ajout} unités !`);
+    setCodeActivation(""); checkAccount(); loadNotifs();
   };
 
   const filtered = deposits.filter(d => search === "" || d.jeton.includes(search));
   const lampe = (s: string) => s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème";
-    if (estBloque && tab !== "compte") {
+    // ÉCRAN BLOQUÉ - Essai 5 jours OU plus d'unités
+  if (estBloque && tab !== "compte" && tab !== "notifs") {
     return (
-      <div style={WRAP_BLOCKED}>
-        <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>⚡ Cabine Charge</h1>
-        <div style={{ background: "#FEF2F2", padding: "clamp(12px, 4vw, 16px)", borderRadius: 12, textAlign: "center" }}>
-          <h2>⏰ Essai terminé</h2>
-          <p>Ton essai de 10 jours est fini.<br />Fin le {dateFinEssai}</p>
-          <p style={{ fontSize: 13 }}>Tu peux toujours voir tes objets, mais tu ne peux plus ajouter de dépôt.</p>
+      <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: "clamp(10px, 3vw, 16px)", boxSizing: "border-box" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>⚡ Cabine Charge</h1>
+          <button onClick={() => { setTab("notifs"); marquerLues(); }} style={{ border: "none", background: "#fff", fontSize: 22, cursor: "pointer", position: "relative" }}>🔔{nbNonLues > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#DC2626", color: "#fff", fontSize: 10, padding: "2px 5px", borderRadius: 99 }}>{nbNonLues}</span>}</button>
+        </div>
+        <div style={{ background: "#FEF2F2", padding: 16, borderRadius: 12, textAlign: "center" }}>
+          <h2>{essaiExpire ? "⏰ Essai de 5 jours terminé" : "⏰ Plus d'unités"}</h2>
+          <p>{essaiExpire ? `Ton essai de 5 jours est fini le ${dateFinEssai}.` : `Tu as consommé 100% de tes unités.`}<br />Achète un pack pour continuer.</p>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8, marginTop: 12 }}>
-          <div style={card("#FFF7ED")}><b>5.000 FC</b><div>7 jours</div><div style={{ fontSize: 12 }}>714 FC / jour</div></div>
-          <div style={card("#F0FDF4")}><b>15.000 FC</b><div>30 jours</div><div style={{ fontSize: 12 }}>500 FC / jour -30%</div></div>
+          {PACKS.map(p => (
+            <div key={p.unites} onClick={() => setPackChoisi(p)} style={{ ...card(packChoisi?.unites === p.unites ? "#DCFCE7" : "#FFF7ED"), border: packChoisi?.unites === p.unites ? "2px solid #16A34A" : "1px solid #E2E8F0" }}>
+              <b>{p.prix.toLocaleString()} FC</b><div>{p.unites} unités</div><div style={{ fontSize: 12 }}>100 FC / objet</div>
+            </div>
+          ))}
         </div>
-        <label style={{ marginTop: 12, display: "block" }}>Code d'activation après paiement</label>
-        <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Entre le code reçu sur WhatsApp" />
-        <button style={bigBtn("#16A34A")} onClick={activerAbonnement}>✅ ACTIVER MON ABONNEMENT</button>
-        <p style={{ fontSize: 12, textAlign: "center" }}>Paiement : Orange Money / Airtel Money / M-Pesa</p>
+        <button style={{ ...bigBtn("#16A34A"), marginTop: 12 }} onClick={() => setTab("compte")}>💳 PAYER SUR {NUMERO_DG} POUR DÉBLOQUER</button>
+        <p style={{ fontSize: 12, textAlign: "center" }}>Paiement Mobile Money sur {NUMERO_DG} - Vérification par le DG en quelques minutes</p>
         <button style={smallBtn} onClick={() => setTab("compte")}>Voir mes objets en lecture seule</button>
       </div>
     );
@@ -178,30 +238,68 @@ export default function Home() {
 
   return (
     <div style={WRAP}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)", margin: 0 }}>⚡ Cabine Charge</h1>
-        <span style={{ fontSize: 12, background: "#DCFCE7", padding: "4px 8px", borderRadius: 20, whiteSpace: "nowrap" }}>● En ligne</span>
+        <button onClick={() => { setTab("notifs"); marquerLues(); }} style={{ border: "none", background: "#fff", fontSize: 22, cursor: "pointer", position: "relative" }}>🔔{nbNonLues > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#DC2626", color: "#fff", fontSize: 10, padding: "2px 5px", borderRadius: 99 }}>{nbNonLues}</span>}</button>
       </div>
 
-      {estAbonne ? (
-        <div style={{ background: "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>✅ Abonné - Fin : {account?.abonnement_fin ? new Date(account.abonnement_fin).toLocaleDateString("fr-FR") : ""}</div>
-      ) : (
-        <div style={{ background: joursRestants <= 1 ? "#FEE2E2" : joursRestants <= 2 ? "#FEF3C7" : "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          🎁 <b>Essai gratuit : Il te reste {joursRestants} jours sur 10</b> - Fin le {dateFinEssai}
-          <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
-            <div style={{ width: `${(joursRestants / 10) * 100}%`, height: "100%", background: joursRestants <= 2 ? "#DC2626" : "#16A34A" }} />
-          </div>
-          <div style={{ marginTop: 6 }}>Cabine : <b>{cabineCode}</b> • <b>5.000 FC / 7j</b> • <b>15.000 FC / 30j</b></div>
+      {/* ALERTES CONSOMMATION */}
+      {pctConsomme >= 90 && (
+        <div style={{ background: "#FEE2E2", border: "2px solid #DC2626", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+          🔴 <b>Tu as consommé {pctConsomme}% de tes unités !</b><br />Il ne te reste que {unitesRestantes} unités. Achète un pack vite pour ne pas être bloqué.
+          <button style={{ ...smallBtn, marginTop: 6, background: "#DC2626", color: "#fff", border: "none" }} onClick={() => setTab("compte")}>Acheter un pack →</button>
+        </div>
+      )}
+      {pctConsomme >= 80 && pctConsomme < 90 && (
+        <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+          ⚠️ Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
+        </div>
+      )}
+      {pctConsomme >= 50 && pctConsomme < 80 && (
+        <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+          📊 Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
         </div>
       )}
 
-      {/* STATS : 3 colonnes sur téléphone normal, auto sur petit écran */}
+      {/* ESSAI 5 JOURS */}
+      {!account?.a_achete ? (
+        <div style={{ background: joursEssaiRestants <= 1 ? "#FEE2E2" : "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+          🎁 <b>Essai gratuit : {joursEssaiRestants} jour(s) restant(s) sur 5</b> - Fin le {dateFinEssai}<br />
+          🪙 {unitesRestantes} unités gratuites restantes sur {unitesTotales}
+          <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
+            <div style={{ width: `${(joursEssaiRestants / 5) * 100}%`, height: "100%", background: joursEssaiRestants <= 1 ? "#DC2626" : "#16A34A" }} />
+          </div>
+        </div>
+      ) : (
+        <div style={{ background: "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+          ✅ <b>{unitesRestantes} unités restantes</b> sur {unitesTotales} - {pctConsomme}% consommé
+          <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
+            <div style={{ width: `${100 - pctConsomme}%`, height: "100%", background: pctConsomme >= 90 ? "#DC2626" : "#16A34A" }} />
+          </div>
+        </div>
+      )}
+
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
-        <div style={card("#FFF7ED")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{enCharge}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>En charge</div></div>
-        <div style={card("#F0FDF4")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{retires}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Retirés</div></div>
-        <div style={card("#FEF2F2")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{problemes}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Problèmes</div></div>
+        <div style={card("#FFF7ED")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{enCharge}</b><div>En charge</div></div>
+        <div style={card("#F0FDF4")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{retires}</b><div>Retirés</div></div>
+        <div style={card("#FEF2F2")}><b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{problemes}</b><div>Problèmes</div></div>
       </div>
-      <div style={{ ...card("#fff"), marginTop: 8, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}><span>💰 Argent du jour</span><b>{argentJour.toLocaleString()} FC</b></div>
+      <div style={{ ...card("#fff"), marginTop: 8, display: "flex", justifyContent: "space-between" }}><span>💰 Argent du jour</span><b>{argentJour.toLocaleString()} FC</b></div>
+
+      {tab === "notifs" && (
+        <div>
+          <h2>🔔 Notifications</h2>
+          <p style={{ fontSize: 13 }}>Alertes consommation, achats et messages du DG.</p>
+          {notifs.length === 0 && <p>Aucune notification pour le moment.</p>}
+          {notifs.map(n => (
+            <div key={n.id} style={card(n.type === "alerte" ? "#FEE2E2" : n.type === "achat" ? "#F0FDF4" : n.type === "dg" ? "#DBEAFE" : "#fff")}>
+              <b>{n.titre}</b> • <span style={{ fontSize: 11 }}>{new Date(n.created_at).toLocaleString("fr-FR")}</span><br />
+              <span style={{ fontSize: 13 }}>{n.message}</span><br />
+              <span style={{ fontSize: 11, color: "#64748B" }}>{n.type === "dg" ? "📩 Message du bureau DG" : n.type === "achat" ? "🛒 Achat" : n.type === "alerte" ? "⚠️ Alerte unités" : "ℹ️ Info"}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {tab === "accueil" && (
         <div>
@@ -224,20 +322,29 @@ export default function Home() {
 
       {tab === "depot" && (
         <div>
-          <h2>Nouveau dépôt</h2>
-          <label>Nom du client *</label><input style={input} value={nom} onChange={e => setNom(e.target.value)} placeholder="Ex: Jean" />
-          <label>N° Jeton (papier) *</label><input style={input} value={jeton} onChange={e => setJeton(e.target.value)} placeholder="Ex: 045" inputMode="numeric" />
-          <label>Type d'objet</label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {TYPES.map(t => <button key={t} onClick={() => setTypeObjet(t)} style={{ padding: "10px 14px", borderRadius: 20, border: typeObjet === t ? "2px solid #F97316" : "1px solid #E2E8F0", background: typeObjet === t ? "#FFF7ED" : "#fff" }}>{t}</button>)}
-          </div>
-          <label style={{ marginTop: 12, display: "block" }}>Prix (FC) - optionnel</label><input style={input} value={prix} onChange={e => setPrix(e.target.value)} placeholder="Ex: 1000" inputMode="numeric" />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
-            <label style={card("#FFF7ED")}>📸 Photo 1 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 1)} style={{ width: "100%" }} />{photo1 && <img src={photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}</label>
-            <label style={card("#FFF7ED")}>📸 Photo 2 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(e, 2)} style={{ width: "100%" }} />{photo2 && <img src={photo2} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}</label>
-          </div>
-          <p style={{ fontSize: 12, color: "#64748B" }}>Heure de dépôt : automatique - {new Date().toLocaleTimeString("fr-FR")}</p>
-          <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>{loading ? "Upload des photos..." : "✅ ENREGISTRER LE DÉPÔT"}</button>
+          <h2>Nouveau dépôt - Multi-objets</h2>
+          <label>Nom du client *</label>
+          <input style={input} value={nom} onChange={e => setNom(e.target.value)} placeholder="Ex: Jean" />
+          <p style={{ fontSize: 13 }}>📦 {objets.length} objet(s) = {objets.length} unité(s) • Reste {unitesRestantes} unités • Essai : {joursEssaiRestants}j restants</p>
+          {objets.map((o, idx) => (
+            <div key={o.id} style={{ border: "2px solid #F97316", borderRadius: 12, padding: 12, marginBottom: 12, background: "#FFFBEB" }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}><b>Objet {idx + 1}</b>{objets.length > 1 && <button onClick={() => retirerObjet(o.id)} style={{ border: "none", background: "#FEE2E2", padding: "6px 10px", borderRadius: 20 }}>✖ Retirer</button>}</div>
+              <label style={{ marginTop: 8, display: "block" }}>N° Jeton *</label>
+              <input style={input} value={o.jeton} onChange={e => updateObjet(o.id, { jeton: e.target.value })} placeholder="Ex: 045" inputMode="numeric" />
+              <label>Type d'objet</label>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {TYPES.map(t => <button key={t} onClick={() => updateObjet(o.id, { typeObjet: t })} style={{ padding: "8px 12px", borderRadius: 20, border: o.typeObjet === t ? "2px solid #F97316" : "1px solid #E2E8F0", background: o.typeObjet === t ? "#FFF7ED" : "#fff" }}>{t}</button>)}
+              </div>
+              <label style={{ marginTop: 10, display: "block" }}>Prix (FC)</label>
+              <input style={input} value={o.prix} onChange={e => updateObjet(o.id, { prix: e.target.value })} placeholder="Ex: 1000" inputMode="numeric" />
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
+                <label style={card("#fff")}>📸 Photo 1 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(o.id, e, 1)} style={{ width: "100%" }} />{o.photo1 && <img src={o.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}</label>
+                <label style={card("#fff")}>📸 Photo 2 *<input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(o.id, e, 2)} style={{ width: "100%" }} />{o.photo2 && <img src={o.photo2} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}</label>
+              </div>
+            </div>
+          ))}
+          <button style={{ ...smallBtn, border: "2px dashed #F97316", background: "#FFF7ED", fontWeight: 700 }} onClick={ajouterObjet}>+ Ajouter un autre objet pour ce même client</button>
+          <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>{loading ? "Upload..." : `✅ ENREGISTRER ${objets.length} OBJET(S)`}</button>
         </div>
       )}
 
@@ -252,7 +359,7 @@ export default function Home() {
           </div>
           {filtered.map(d => (
             <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
-              <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}<div>{lampe(d.statut)} • {new Date(d.heure_depot).toLocaleTimeString("fr-FR")}</div>
+              <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}<div>{lampe(d.statut)}</div>
               {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
             </div>
           ))}
@@ -263,14 +370,14 @@ export default function Home() {
       {tab === "carnet" && (
         <div><h2>📕 Carnet de problème</h2>
           {deposits.filter(d => d.statut === "probleme").map(d => (
-            <div key={d.id} style={card("#FEF2F2")}><b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}<div>🔴 Problème - Voir réclamation dans Supabase</div></div>
+            <div key={d.id} style={card("#FEF2F2")}><b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}<div>🔴 Problème</div></div>
           ))}
-          {problemes === 0 && <p>Aucun problème pour le moment.</p>}
+          {problemes === 0 && <p>Aucun problème.</p>}
         </div>
       )}
 
       {tab === "journal" && (
-        <div><h2>📓 Journal du jour</h2>
+        <div><h2>📓 Journal</h2>
           {journal.map((j: any) => (
             <div key={j.id} style={card("#fff")}>{new Date(j.heure).toLocaleTimeString("fr-FR")} - <b>{j.action}</b> - Jeton N°{j.jeton} - {j.type_objet} - {j.nom_client}</div>
           ))}
@@ -278,11 +385,42 @@ export default function Home() {
       )}
 
       {tab === "compte" && (
-        <div><h2>Mon compte</h2>
-          <div style={card("#fff")}>Cabine : <b>{cabineCode}</b><br />Ouverture : {account ? new Date(account.date_ouverture).toLocaleDateString("fr-FR") : "-"}<br />Fin essai : {dateFinEssai}<br />Statut : <b>{estAbonne ? "Abonné ✅" : estBloque ? "Expiré ⏰" : `Essai - ${joursRestants} jours restants`}</b></div>
-          <label>Code d'activation</label><input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Entre le code reçu sur WhatsApp" />
-          <button style={bigBtn("#16A34A")} onClick={activerAbonnement}>Activer</button>
-          <p style={{ fontSize: 12 }}>Données conservées +3 mois. Aucune suppression manuelle.</p>
+        <div>
+          <h2>Mon compte - Acheter des unités</h2>
+          <div style={card("#fff")}>Cabine : <b>{cabineCode}</b><br />Essai : <b>{joursEssaiRestants} jour(s) / 5</b> - Fin : {dateFinEssai}<br />Unités : <b>{unitesRestantes} / {unitesTotales}</b> - {pctConsomme}% consommé<br />Statut : <b>{estBloque ? "Bloqué ⏰" : "Actif ✅"}</b></div>
+
+          <h3>1. Choisis ton pack</h3>
+          {PACKS.map(p => (
+            <div key={p.unites} onClick={() => setPackChoisi(p)} style={{ ...card(packChoisi?.unites === p.unites ? "#DCFCE7" : "#FFFBEB"), border: packChoisi?.unites === p.unites ? "2px solid #16A34A" : "1px solid #E2E8F0" }}>
+              <b>{p.unites} unités - {p.prix.toLocaleString()} FC</b> {packChoisi?.unites === p.unites && "✅"}
+              <div style={{ fontSize: 12 }}>100 FC / objet</div>
+            </div>
+          ))}
+
+          {packChoisi && (
+            <div style={{ background: "#F0FDF4", padding: 14, borderRadius: 12, marginTop: 10 }}>
+              <h3 style={{ marginTop: 0 }}>2. Paie sur ce numéro</h3>
+              <p>Envoie <b>{packChoisi.prix.toLocaleString()} FC</b> par Mobile Money sur :</p>
+              <div style={{ background: "#fff", padding: 12, borderRadius: 10, textAlign: "center", border: "2px dashed #16A34A" }}>
+                <div style={{ fontSize: 28, fontWeight: 800, letterSpacing: 1 }}>{NUMERO_DG}</div>
+                <div style={{ fontSize: 12 }}>M-Pesa / Orange Money / Airtel Money</div>
+              </div>
+              <p style={{ fontSize: 13 }}>Après le paiement, tu vas recevoir un SMS avec un code (ex : MP240123...). Copie ce code ici.</p>
+              <label>3. Ton numéro qui a payé *</label>
+              <input style={input} value={numeroPayeur} onChange={e => setNumeroPayeur(e.target.value)} placeholder="Ex: 0812345678" inputMode="tel" />
+              <label>4. Code de transaction reçu par SMS *</label>
+              <input style={input} value={refTransaction} onChange={e => setRefTransaction(e.target.value)} placeholder="Ex: MP240123456" />
+              <button style={bigBtn("#16A34A")} onClick={demanderPaiement}>✅ J'AI PAYÉ, VÉRIFIER MON PAIEMENT</button>
+              <p style={{ fontSize: 12, textAlign: "center" }}>Le DG vérifie en quelques minutes. Tu reçois tes unités dès qu'il approuve.</p>
+            </div>
+          )}
+
+          {paiementEnvoye && <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>🕐 Demande envoyée. Va dans 🔔 Notifications pour voir quand c'est validé.</div>}
+
+          <h3 style={{ marginTop: 16 }}>Tu as déjà un code d'activation ?</h3>
+          <label>Code reçu sur WhatsApp</label>
+          <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Ex: CAB100-ABC123" />
+          <button style={bigBtn("#0F172A")} onClick={activerAbonnement}>Activer avec un code</button>
         </div>
       )}
 
@@ -295,8 +433,8 @@ export default function Home() {
             <p>{selected.type_objet} • {selected.nom_client}<br />{lampe(selected.statut)}<br />Dépôt : {new Date(selected.heure_depot).toLocaleString("fr-FR")}</p>
             {!showProbleme ? (
               <>
-                <button style={bigBtn("#16A34A")} onClick={() => handleRetrait(selected)}>✅ RETIRER - Confirmer</button>
-                <button style={bigBtn("#DC2626")} onClick={() => setShowProbleme(true)}>⚠️ PROBLÈME - Envoyer au carnet</button>
+                <button style={bigBtn("#16A34A")} onClick={() => handleRetrait(selected)}>✅ RETIRER</button>
+                <button style={bigBtn("#DC2626")} onClick={() => setShowProbleme(true)}>⚠️ PROBLÈME</button>
                 <button style={smallBtn} onClick={() => setSelected(null)}>Fermer</button>
               </>
             ) : (
@@ -305,7 +443,7 @@ export default function Home() {
                 <input style={input} placeholder="Adresse" value={prob.adresse} onChange={e => setProb({ ...prob, adresse: e.target.value })} />
                 <input style={input} placeholder="N° Téléphone" value={prob.telephone} onChange={e => setProb({ ...prob, telephone: e.target.value })} />
                 <textarea style={input} placeholder="Description du problème" value={prob.description} onChange={e => setProb({ ...prob, description: e.target.value })} />
-                <button style={bigBtn("#DC2626")} onClick={handleProbleme}>Envoyer au carnet de problème</button>
+                <button style={bigBtn("#DC2626")} onClick={handleProbleme}>Envoyer au carnet</button>
                 <button style={smallBtn} onClick={() => setShowProbleme(false)}>Retour</button>
               </>
             )}
@@ -313,13 +451,12 @@ export default function Home() {
         </div>
       )}
 
-      {/* BARRE DU BAS : centrée sur tous les écrans + safe-area iPhone */}
       <div style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: "min(480px, 100%)", background: "#fff", borderTop: "1px solid #E2E8F0", display: "flex", paddingBottom: "env(safe-area-inset-bottom)", zIndex: 40 }}>
         <button style={navBtn} onClick={() => setTab("accueil")}>🏠<br />Accueil</button>
         <button style={navBtn} onClick={() => setTab("depot")}>➕<br />Dépôt</button>
         <button style={navBtn} onClick={() => setTab("recherche")}>🔍<br />Recherche</button>
         <button style={navBtn} onClick={() => setTab("journal")}>📓<br />Journal</button>
-        <button style={navBtn} onClick={() => setTab("compte")}>👤<br />Compte</button>
+        <button style={navBtn} onClick={() => { setTab("notifs"); marquerLues(); }}>🔔<br />Notifs {nbNonLues > 0 ? `(${nbNonLues})` : ""}</button>
       </div>
     </div>
   );
