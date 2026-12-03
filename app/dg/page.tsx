@@ -11,6 +11,24 @@ type Cabine = {
   abonnement_fin: string | null;
 };
 
+// --- RESPONSIVE : 1 seul endroit ---
+const WRAP: any = {
+  width: "100%",
+  maxWidth: "min(900px, 100%)",
+  margin: "0 auto",
+  padding: "clamp(10px, 3vw, 16px)",
+  paddingBottom: "calc(40px + env(safe-area-inset-bottom))",
+  boxSizing: "border-box",
+};
+const WRAP_LOGIN: any = {
+  width: "100%",
+  maxWidth: "min(400px, 100%)",
+  margin: "clamp(20px, 10vh, 40px) auto",
+  padding: "clamp(12px, 4vw, 16px)",
+  textAlign: "center",
+  boxSizing: "border-box",
+};
+
 export default function DG() {
   const [pin, setPin] = useState("");
   const [unlock, setUnlock] = useState(false);
@@ -38,7 +56,6 @@ export default function DG() {
 
   useEffect(() => { if (unlock) loadAll(); }, [unlock]);
 
-  // Login sécurisé via serveur - plus de PIN en dur
   const loginDG = async () => {
     const res = await fetch("/api/dg-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
     if (res.ok) setUnlock(true);
@@ -49,7 +66,7 @@ export default function DG() {
     if (cab.statut === "abonne" && cab.abonnement_fin) {
       return Math.max(0, Math.ceil((new Date(cab.abonnement_fin).getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
     }
-    if (cab.statut === "abonne" && !cab.abonnement_fin) return 999; // sécurité : abonne sans date = à vérifier
+    if (cab.statut === "abonne" && !cab.abonnement_fin) return 999;
     return Math.max(0, Math.ceil((new Date(cab.trial_end).getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
   };
 
@@ -64,7 +81,6 @@ export default function DG() {
 
   const genererCode = async (jours: number) => {
     const prix = jours === 7 ? 5000 : 15000;
-    // Code unique : CAB30-XXXXXX, 6 caractères pour éviter les collisions
     const code = `CAB${jours}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const { error } = await supabase.from("cabine_codes").insert({ code, duree_jours: jours, prix_fc: prix });
     if (error) return alert("Erreur : réessaie, code déjà existant");
@@ -85,7 +101,6 @@ export default function DG() {
     if (p) setCabineProblemes(p);
   };
 
-  // CORRECTION : prolonge à partir de la fin actuelle, pas à partir d'aujourd'hui
   const prolonger = async (cab: Cabine, jours: number) => {
     if (!confirm(`Prolonger ${cab.cabine_code} de ${jours} jours ?\nÇa s'ajoute à ses jours restants, il ne perd rien.`)) return;
     const base = cab.abonnement_fin && new Date(cab.abonnement_fin).getTime() > Date.now()
@@ -94,7 +109,6 @@ export default function DG() {
     const nouvelleFin = new Date(base + jours * 24 * 60 * 60 * 1000).toISOString();
     await supabase.from("cabine_accounts").update({ statut: "abonne", abonnement_fin: nouvelleFin }).eq("cabine_code", cab.cabine_code);
     loadAll();
-    // Met à jour aussi la cabine sélectionnée
     if (selectedCabine?.cabine_code === cab.cabine_code) {
       setSelectedCabine({ ...cab, statut: "abonne", abonnement_fin: nouvelleFin });
     }
@@ -115,11 +129,10 @@ export default function DG() {
   const nbAbonne = cabines.filter(c => getStatutReel(c) === "abonne").length;
   const nbExpire = cabines.filter(c => getStatutReel(c) === "expire").length;
   const revenu = codes.filter(c => c.statut === "utilise").reduce((s, c) => s + (c.prix_fc || 0), 0);
-  const argentCabineJour = (code: string) => cabineDeposits.filter(d => d.cabine_code === code && new Date(d.heure_depot).toDateString() === new Date().toDateString()).reduce((s, d) => s + (d.prix || 0), 0);
     if (!unlock) {
     return (
-      <div style={{ maxWidth: 400, margin: "40px auto", padding: 16, textAlign: "center" }}>
-        <h1>⚡ Cabine Charge - DG</h1>
+      <div style={WRAP_LOGIN}>
+        <h1 style={{ fontSize: "clamp(20px, 6vw, 26px)" }}>⚡ Cabine Charge - DG</h1>
         <p style={{ fontSize: 13, color: "#64748B" }}>Espace DG - Vérifié par serveur, PIN jamais dans le code</p>
         <input style={input} type="password" value={pin} onChange={e => setPin(e.target.value)} placeholder="Code PIN DG" onKeyDown={e => e.key === "Enter" && loginDG()} />
         <button style={bigBtn("#0F172A")} onClick={loginDG}>🔓 ENTRER</button>
@@ -128,46 +141,48 @@ export default function DG() {
   }
 
   return (
-    <div style={{ maxWidth: 900, margin: "0 auto", padding: 16, paddingBottom: 40 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h1>📊 DG - Cabine Charge</h1>
-        <button style={smallBtn} onClick={loadAll}>{loading ? "Chargement..." : "🔄 Actualiser"}</button>
+    <div style={WRAP}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <h1 style={{ fontSize: "clamp(20px, 5vw, 28px)", margin: 0 }}>📊 DG - Cabine Charge</h1>
+        <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={loadAll}>{loading ? "Chargement..." : "🔄 Actualiser"}</button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8 }}>
-        <div style={card("#fff")}><b style={{ fontSize: 22 }}>{cabines.length}</b><div>Cabines total</div></div>
-        <div style={card("#DCFCE7")}><b style={{ fontSize: 22 }}>{nbEssai}</b><div>En essai 10j</div></div>
-        <div style={card("#DBEAFE")}><b style={{ fontSize: 22 }}>{nbAbonne}</b><div>Abonnés</div></div>
-        <div style={card("#FEE2E2")}><b style={{ fontSize: 22 }}>{nbExpire}</b><div>Expirés</div></div>
+      {/* STATS : 2 colonnes sur téléphone, 4 sur PC */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
+        <div style={card("#fff")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{cabines.length}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Cabines total</div></div>
+        <div style={card("#DCFCE7")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbEssai}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>En essai 10j</div></div>
+        <div style={card("#DBEAFE")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbAbonne}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Abonnés</div></div>
+        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbExpire}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Expirés</div></div>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8, marginTop: 8 }}>
         <div style={card("#FFFBEB")}><b>{depositsCount} dépôts</b><div>Toutes cabines</div></div>
         <div style={card("#F0FDF4")}><b>{revenu.toLocaleString()} FC</b><div>Revenu codes utilisés</div></div>
       </div>
 
-      <h2>🎟️ Générer un code d'activation</h2>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🎟️ Générer un code d'activation</h2>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
         <button style={bigBtn("#F97316")} onClick={() => genererCode(7)}>+ Code 7 jours - 5.000 FC</button>
         <button style={bigBtn("#16A34A")} onClick={() => genererCode(30)}>+ Code 30 jours - 15.000 FC</button>
       </div>
+
       <h3>Codes récents</h3>
       {codes.slice(0, 10).map(c => (
         <div key={c.id} style={card(c.statut === "utilise" ? "#F0FDF4" : "#fff")}>
-          <b>{c.code}</b> • {c.duree_jours} jours • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
+          <b style={{ overflowWrap: "anywhere" }}>{c.code}</b> • {c.duree_jours} jours • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
           {c.statut !== "utilise" && (
-            <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 6, marginTop: 6 }}>
               <button style={smallBtn} onClick={() => copierCode(c.code)}>{copied === c.code ? "✅ Copié !" : "📋 Copier"}</button>
-              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code Cabine Charge : ${c.code} - ${c.duree_jours} jours - ${c.prix_fc} FC. Entre-le dans l'app > Mon compte > Activer.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center" }}>💬 WhatsApp</a>
+              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code Cabine Charge : ${c.code} - ${c.duree_jours} jours - ${c.prix_fc} FC. Entre-le dans l'app > Mon compte > Activer.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center" }}>💬 WhatsApp</a>
             </div>
           )}
         </div>
       ))}
 
-      <h2>🏪 Toutes les cabines</h2>
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🏪 Toutes les cabines</h2>
       <input style={input} value={searchCabine} onChange={e => setSearchCabine(e.target.value)} placeholder="Rechercher CAB-001 ou nom de cabine..." />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
         {(["tous", "essai", "abonne", "expire"] as const).map(f => (
-          <button key={f} onClick={() => setFilter(f)} style={{ padding: "8px 14px", borderRadius: 20, border: filter === f ? "2px solid #0F172A" : "1px solid #E2E8F0", background: filter === f ? "#0F172A" : "#fff", color: filter === f ? "#fff" : "#000" }}>
+          <button key={f} onClick={() => setFilter(f)} style={{ padding: "8px 14px", borderRadius: 20, border: filter === f ? "2px solid #0F172A" : "1px solid #E2E8F0", background: filter === f ? "#0F172A" : "#fff", color: filter === f ? "#fff" : "#000", fontSize: "clamp(12px, 3.5vw, 14px)" }}>
             {f === "tous" ? `Tous (${cabines.length})` : f === "essai" ? `Essai (${nbEssai})` : f === "abonne" ? `Abonnés (${nbAbonne})` : `Expirés (${nbExpire})`}
           </button>
         ))}
@@ -188,11 +203,11 @@ export default function DG() {
       {filtered.length === 0 && <p>Aucune cabine dans ce filtre.</p>}
 
       {selectedCabine && (
-        <div style={{ background: "#fff", border: "2px solid #0F172A", borderRadius: 12, padding: 16, marginTop: 16 }}>
-          <h3>📁 {selectedCabine.cabine_code} - {selectedCabine.nom_cabine}</h3>
+        <div style={{ background: "#fff", border: "2px solid #0F172A", borderRadius: 12, padding: "clamp(12px, 4vw, 16px)", marginTop: 16 }}>
+          <h3 style={{ fontSize: "clamp(16px, 4.5vw, 19px)", overflowWrap: "anywhere" }}>📁 {selectedCabine.cabine_code} - {selectedCabine.nom_cabine}</h3>
           <p>Statut : <b>{getStatutReel(selectedCabine)}</b> • Jours restants : {joursRestants(selectedCabine)}<br />
           Fin essai : {new Date(selectedCabine.trial_end).toLocaleDateString("fr-FR")} • Fin abo : {selectedCabine.abonnement_fin ? new Date(selectedCabine.abonnement_fin).toLocaleDateString("fr-FR") : "-"}</p>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
             <button style={bigBtn("#16A34A")} onClick={() => prolonger(selectedCabine, 7)}>Prolonger 7j - 5.000 FC</button>
             <button style={bigBtn("#0F172A")} onClick={() => prolonger(selectedCabine, 30)}>Prolonger 30j - 15.000 FC</button>
           </div>
@@ -206,8 +221,8 @@ export default function DG() {
           {cabineDeposits.map((d: any) => (
             <div key={d.id} style={card("#F8FAFC")}>
               Jeton N°{d.jeton} • {d.type_objet} • {d.nom_client} • {d.statut} • {new Date(d.heure_depot).toLocaleString("fr-FR")}
-              {d.photo1 && <img src={d.photo1} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}
-              {d.photo2 && <img src={d.photo2} style={{ width: "100%", borderRadius: 8, marginTop: 6 }} />}
+              {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
+              {d.photo2 && <img src={d.photo2} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
             </div>
           ))}
           {cabineDeposits.length === 0 && <p>Aucun dépôt.</p>}
@@ -218,7 +233,7 @@ export default function DG() {
   );
 }
 
-const card = (bg: string): any => ({ background: bg, padding: 12, borderRadius: 12, marginBottom: 8, cursor: "pointer" });
-const input: any = { width: "100%", padding: 12, borderRadius: 10, border: "1px solid #E2E8F0", margin: "6px 0 12px", boxSizing: "border-box" };
-const bigBtn = (bg: string): any => ({ width: "100%", padding: 14, borderRadius: 12, border: "none", background: bg, color: "#fff", fontWeight: 700, marginBottom: 8, cursor: "pointer" });
-const smallBtn: any = { padding: 10, borderRadius: 10, border: "1px solid #E2E8F0", background: "#fff", cursor: "pointer" };
+const card = (bg: string): any => ({ background: bg, padding: "clamp(10px, 3vw, 12px)", borderRadius: 12, marginBottom: 8, cursor: "pointer", overflowWrap: "break-word" });
+const input: any = { width: "100%", padding: "clamp(11px, 3vw, 12px)", borderRadius: 10, border: "1px solid #E2E8F0", margin: "6px 0 12px", boxSizing: "border-box", fontSize: 16 };
+const bigBtn = (bg: string): any => ({ width: "100%", padding: "clamp(12px, 3.5vw, 14px)", borderRadius: 12, border: "none", background: bg, color: "#fff", fontWeight: 700, marginBottom: 8, cursor: "pointer", fontSize: "clamp(14px, 4vw, 16px)" });
+const smallBtn: any = { padding: "10px 12px", borderRadius: 10, border: "1px solid #E2E8F0", background: "#fff", cursor: "pointer", fontSize: 14 };
