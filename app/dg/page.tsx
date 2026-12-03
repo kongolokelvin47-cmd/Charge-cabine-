@@ -9,25 +9,22 @@ type Cabine = {
   trial_end: string;
   statut: string;
   abonnement_fin: string | null;
+  unites_restantes?: number;
+  unites_totales?: number;
+  a_achete?: boolean;
 };
 
-// --- RESPONSIVE : 1 seul endroit ---
-const WRAP: any = {
-  width: "100%",
-  maxWidth: "min(900px, 100%)",
-  margin: "0 auto",
-  padding: "clamp(10px, 3vw, 16px)",
-  paddingBottom: "calc(40px + env(safe-area-inset-bottom))",
-  boxSizing: "border-box",
-};
-const WRAP_LOGIN: any = {
-  width: "100%",
-  maxWidth: "min(400px, 100%)",
-  margin: "clamp(20px, 10vh, 40px) auto",
-  padding: "clamp(12px, 4vw, 16px)",
-  textAlign: "center",
-  boxSizing: "border-box",
-};
+const PACKS_DG = [
+  { unites: 50, prix: 5000 },
+  { unites: 100, prix: 10000 },
+  { unites: 150, prix: 15000 },
+  { unites: 200, prix: 20000 },
+  { unites: 300, prix: 30000 },
+];
+const NUMERO_DG = "0825888889";
+
+const WRAP: any = { width: "100%", maxWidth: "min(900px, 100%)", margin: "0 auto", padding: "clamp(10px, 3vw, 16px)", paddingBottom: "calc(40px + env(safe-area-inset-bottom))", boxSizing: "border-box" };
+const WRAP_LOGIN: any = { width: "100%", maxWidth: "min(400px, 100%)", margin: "clamp(20px, 10vh, 40px) auto", padding: "clamp(12px, 4vw, 16px)", textAlign: "center", boxSizing: "border-box" };
 
 export default function DG() {
   const [pin, setPin] = useState("");
@@ -43,6 +40,13 @@ export default function DG() {
   const [cabineProblemes, setCabineProblemes] = useState<any[]>([]);
   const [copied, setCopied] = useState("");
 
+  // --- PAIEMENTS 0825888889 ---
+  const [paiements, setPaiements] = useState<any[]>([]);
+
+  // --- MESSAGES DG ---
+  const [msgDG, setMsgDG] = useState("");
+  const [msgToutes, setMsgToutes] = useState("");
+
   const loadAll = async () => {
     setLoading(true);
     const { data: c } = await supabase.from("cabine_accounts").select("*").order("date_ouverture", { ascending: false });
@@ -54,7 +58,12 @@ export default function DG() {
     setLoading(false);
   };
 
-  useEffect(() => { if (unlock) loadAll(); }, [unlock]);
+  const loadPaiements = async () => {
+    const { data } = await supabase.from("cabine_paiements").select("*").eq("statut", "en_attente").order("created_at", { ascending: false });
+    if (data) setPaiements(data);
+  };
+
+  useEffect(() => { if (unlock) { loadAll(); loadPaiements(); } }, [unlock]);
 
   const loginDG = async () => {
     const res = await fetch("/api/dg-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
@@ -62,35 +71,90 @@ export default function DG() {
     else alert("PIN incorrect");
   };
 
-  const joursRestants = (cab: Cabine) => {
-    if (cab.statut === "abonne" && cab.abonnement_fin) {
-      return Math.max(0, Math.ceil((new Date(cab.abonnement_fin).getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
-    }
-    if (cab.statut === "abonne" && !cab.abonnement_fin) return 999;
-    return Math.max(0, Math.ceil((new Date(cab.trial_end).getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+  const joursEssaiRestants = (cab: Cabine) => {
+    const fin = cab.trial_end ? new Date(cab.trial_end).getTime() : new Date(cab.date_ouverture).getTime() + 5 * 24 * 60 * 60 * 1000;
+    return Math.max(0, Math.ceil((fin - Date.now()) / (1000 * 60 * 60 * 24)));
   };
 
-  const getStatutReel = (cab: Cabine) => {
-    if (cab.statut === "abonne") {
-      if (cab.abonnement_fin && new Date(cab.abonnement_fin).getTime() < Date.now()) return "expire";
+  const getStatutReel = (cab: Cabine): "essai" | "abonne" | "expire" => {
+    if (cab.a_achete) {
+      if ((cab.unites_restantes ?? 0) <= 0) return "expire";
       return "abonne";
     }
-    if (new Date(cab.trial_end).getTime() < Date.now()) return "expire";
+    if (joursEssaiRestants(cab) <= 0) return "expire";
+    if ((cab.unites_restantes ?? 0) <= 0) return "expire";
     return "essai";
   };
 
-  const genererCode = async (jours: number) => {
-    const prix = jours === 7 ? 5000 : 15000;
-    const code = `CAB${jours}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    const { error } = await supabase.from("cabine_codes").insert({ code, duree_jours: jours, prix_fc: prix });
+  const pctCabine = (cab: Cabine) => {
+    const tot = cab.unites_totales || 10;
+    const reste = cab.unites_restantes ?? 10;
+    return tot > 0 ? Math.round(((tot - reste) / tot) * 100) : 0;
+  };
+
+  // --- CODES PAR UNITÉS ---
+  const genererCode = async (unites: number, prix: number) => {
+    const code = `CAB${unites}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const { error } = await supabase.from("cabine_codes").insert({ code, nb_unites: unites, prix_fc: prix });
     if (error) return alert("Erreur : réessaie, code déjà existant");
-    alert(`Code généré : ${code}`);
+    alert(`Code généré : ${code} - ${unites} unités - ${prix.toLocaleString()} FC`);
     loadAll();
   };
 
   const copierCode = async (code: string) => {
     try { await navigator.clipboard.writeText(code); setCopied(code); setTimeout(() => setCopied(""), 2000); }
     catch { alert(code); }
+  };
+
+  // --- PAIEMENTS : VALIDER / REFUSER ---
+  const approuverPaiement = async (p: any) => {
+    if (!confirm(`Tu as bien reçu ${p.pack_prix.toLocaleString()} FC de ${p.numero_payeur} sur ${NUMERO_DG} ?\nRéf : ${p.reference_transaction}\n\nSi oui, ${p.pack_unites} unités seront ajoutées à ${p.cabine_code}.`)) return;
+    await supabase.from("cabine_paiements").update({ statut: "approuve" }).eq("id", p.id);
+    const { data: cab } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", p.cabine_code).single();
+    if (cab) {
+      await supabase.from("cabine_accounts").update({
+        unites_restantes: (cab.unites_restantes || 0) + p.pack_unites,
+        unites_totales: (cab.unites_totales || 0) + p.pack_unites,
+        a_achete: true
+      }).eq("cabine_code", p.cabine_code);
+    }
+    await supabase.from("cabine_notifications").insert({
+      cabine_code: p.cabine_code,
+      titre: "✅ Paiement validé !",
+      message: `Ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) a été validé. +${p.pack_unites} unités ajoutées. Merci !`,
+      type: "achat"
+    });
+    alert(`✅ ${p.pack_unites} unités ajoutées à ${p.cabine_code}`);
+    loadPaiements(); loadAll();
+  };
+
+  const refuserPaiement = async (p: any) => {
+    if (!confirm(`Refuser ce paiement ? ${p.cabine_code} - ${p.pack_prix.toLocaleString()} FC - Réf ${p.reference_transaction}`)) return;
+    await supabase.from("cabine_paiements").update({ statut: "refuse" }).eq("id", p.id);
+    await supabase.from("cabine_notifications").insert({
+      cabine_code: p.cabine_code,
+      titre: "❌ Paiement non trouvé",
+      message: `On n'a pas trouvé ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) sur ${NUMERO_DG}. Vérifie ton SMS et renvoie le bon code.`,
+      type: "alerte"
+    });
+    loadPaiements();
+  };
+
+  // --- MESSAGES DG ---
+  const envoyerMessageCabine = async (cabineCode: string) => {
+    if (!msgDG.trim()) return alert("Écris ton message");
+    await supabase.from("cabine_notifications").insert({ cabine_code: cabineCode, titre: "📩 Message du bureau DG", message: msgDG.trim(), type: "dg" });
+    alert("Message envoyé à " + cabineCode);
+    setMsgDG("");
+  };
+
+  const envoyerAToutes = async () => {
+    if (!msgToutes.trim()) return alert("Écris ton message");
+    if (!confirm(`Envoyer à ${cabines.length} cabines ?`)) return;
+    const rows = cabines.map(c => ({ cabine_code: c.cabine_code, titre: "📩 Message du bureau DG", message: msgToutes.trim(), type: "dg" }));
+    await supabase.from("cabine_notifications").insert(rows);
+    alert("Message envoyé à toutes les cabines !");
+    setMsgToutes("");
   };
 
   const voirCabine = async (cab: Cabine) => {
@@ -101,18 +165,24 @@ export default function DG() {
     if (p) setCabineProblemes(p);
   };
 
-  const prolonger = async (cab: Cabine, jours: number) => {
-    if (!confirm(`Prolonger ${cab.cabine_code} de ${jours} jours ?\nÇa s'ajoute à ses jours restants, il ne perd rien.`)) return;
-    const base = cab.abonnement_fin && new Date(cab.abonnement_fin).getTime() > Date.now()
-      ? new Date(cab.abonnement_fin).getTime()
-      : Date.now();
-    const nouvelleFin = new Date(base + jours * 24 * 60 * 60 * 1000).toISOString();
-    await supabase.from("cabine_accounts").update({ statut: "abonne", abonnement_fin: nouvelleFin }).eq("cabine_code", cab.cabine_code);
+  const ajouterUnites = async (cab: Cabine, unites: number) => {
+    if (!confirm(`Ajouter ${unites} unités à ${cab.cabine_code} ?`)) return;
+    await supabase.from("cabine_accounts").update({
+      unites_restantes: (cab.unites_restantes || 0) + unites,
+      unites_totales: (cab.unites_totales || 0) + unites,
+      a_achete: true
+    }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({
+      cabine_code: cab.cabine_code,
+      titre: "✅ Unités ajoutées par le DG",
+      message: `Le DG t'a ajouté ${unites} unités. Tu as maintenant ${(cab.unites_restantes || 0) + unites} unités.`,
+      type: "achat"
+    });
     loadAll();
     if (selectedCabine?.cabine_code === cab.cabine_code) {
-      setSelectedCabine({ ...cab, statut: "abonne", abonnement_fin: nouvelleFin });
+      setSelectedCabine({ ...cab, unites_restantes: (cab.unites_restantes || 0) + unites, unites_totales: (cab.unites_totales || 0) + unites, a_achete: true });
     }
-    alert(`Prolongé ! Nouvelle fin : ${new Date(nouvelleFin).toLocaleDateString("fr-FR")}`);
+    alert(`+${unites} unités ajoutées !`);
   };
 
   const filtered = cabines.filter(c => {
@@ -129,6 +199,7 @@ export default function DG() {
   const nbAbonne = cabines.filter(c => getStatutReel(c) === "abonne").length;
   const nbExpire = cabines.filter(c => getStatutReel(c) === "expire").length;
   const revenu = codes.filter(c => c.statut === "utilise").reduce((s, c) => s + (c.prix_fc || 0), 0);
+  const revenuPaiements = paiements.length;
     if (!unlock) {
     return (
       <div style={WRAP_LOGIN}>
@@ -144,35 +215,58 @@ export default function DG() {
     <div style={WRAP}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <h1 style={{ fontSize: "clamp(20px, 5vw, 28px)", margin: 0 }}>📊 DG - Cabine Charge</h1>
-        <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={loadAll}>{loading ? "Chargement..." : "🔄 Actualiser"}</button>
+        <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={() => { loadAll(); loadPaiements(); }}>{loading ? "Chargement..." : "🔄 Actualiser"}</button>
       </div>
 
-      {/* STATS : 2 colonnes sur téléphone, 4 sur PC */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
         <div style={card("#fff")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{cabines.length}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Cabines total</div></div>
-        <div style={card("#DCFCE7")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbEssai}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>En essai 10j</div></div>
+        <div style={card("#DCFCE7")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbEssai}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>En essai 5j</div></div>
         <div style={card("#DBEAFE")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbAbonne}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Abonnés</div></div>
-        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbExpire}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Expirés</div></div>
+        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbExpire}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Expirés / Bloqués</div></div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8, marginTop: 8 }}>
         <div style={card("#FFFBEB")}><b>{depositsCount} dépôts</b><div>Toutes cabines</div></div>
         <div style={card("#F0FDF4")}><b>{revenu.toLocaleString()} FC</b><div>Revenu codes utilisés</div></div>
       </div>
 
-      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🎟️ Générer un code d'activation</h2>
+      {/* PAIEMENTS EN ATTENTE - 0825888889 */}
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)", marginTop: 20 }}>💳 Paiements en attente - {NUMERO_DG} ({paiements.length})</h2>
+      {paiements.length === 0 && <p>Aucun paiement en attente. ✅</p>}
+      {paiements.map(p => (
+        <div key={p.id} style={card("#FFFBEB")}>
+          <b>{p.cabine_code}</b> - {new Date(p.created_at).toLocaleString("fr-FR")}<br />
+          Pack : <b>{p.pack_unites} unités - {p.pack_prix.toLocaleString()} FC</b><br />
+          Payeur : <b>{p.numero_payeur}</b><br />
+          Réf transaction : <b>{p.reference_transaction}</b><br />
+          <div style={{ fontSize: 12 }}>👉 Vérifie dans ton téléphone si tu as reçu {p.pack_prix.toLocaleString()} FC sur {NUMERO_DG}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 6, marginTop: 8 }}>
+            <button style={bigBtn("#16A34A")} onClick={() => approuverPaiement(p)}>✅ J'AI REÇU - VALIDER</button>
+            <button style={bigBtn("#DC2626")} onClick={() => refuserPaiement(p)}>❌ REFUSER</button>
+          </div>
+        </div>
+      ))}
+      <button style={smallBtn} onClick={loadPaiements}>🔄 Actualiser les paiements</button>
+
+      {/* MESSAGE À TOUTES LES CABINES */}
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)", marginTop: 20 }}>📩 Message à toutes les cabines</h2>
+      <textarea style={input} value={msgToutes} onChange={e => setMsgToutes(e.target.value)} placeholder="Ex: Maintenance demain de 8h à 10h, ne prenez pas de dépôts..." />
+      <button style={bigBtn("#0F172A")} onClick={envoyerAToutes}>📩 Envoyer à toutes les cabines ({cabines.length})</button>
+
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🎟️ Générer un code d'activation - Par unités</h2>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
-        <button style={bigBtn("#F97316")} onClick={() => genererCode(7)}>+ Code 7 jours - 5.000 FC</button>
-        <button style={bigBtn("#16A34A")} onClick={() => genererCode(30)}>+ Code 30 jours - 15.000 FC</button>
+        {PACKS_DG.map(p => (
+          <button key={p.unites} style={bigBtn("#16A34A")} onClick={() => genererCode(p.unites, p.prix)}>+ {p.unites} unités - {p.prix.toLocaleString()} FC</button>
+        ))}
       </div>
 
       <h3>Codes récents</h3>
       {codes.slice(0, 10).map(c => (
         <div key={c.id} style={card(c.statut === "utilise" ? "#F0FDF4" : "#fff")}>
-          <b style={{ overflowWrap: "anywhere" }}>{c.code}</b> • {c.duree_jours} jours • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
+          <b style={{ overflowWrap: "anywhere" }}>{c.code}</b> • {c.nb_unites || c.duree_jours || "?"} {c.nb_unites ? "unités" : "jours"} • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
           {c.statut !== "utilise" && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 6, marginTop: 6 }}>
               <button style={smallBtn} onClick={() => copierCode(c.code)}>{copied === c.code ? "✅ Copié !" : "📋 Copier"}</button>
-              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code Cabine Charge : ${c.code} - ${c.duree_jours} jours - ${c.prix_fc} FC. Entre-le dans l'app > Mon compte > Activer.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center" }}>💬 WhatsApp</a>
+              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code Cabine Charge : ${c.code} - ${c.nb_unites} unités - ${c.prix_fc} FC. Entre-le dans l'app > Mon compte > Activer.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center" }}>💬 WhatsApp</a>
             </div>
           )}
         </div>
@@ -191,12 +285,14 @@ export default function DG() {
       {filtered.map(cab => {
         const reel = getStatutReel(cab);
         const couleur = reel === "essai" ? "#DCFCE7" : reel === "abonne" ? "#DBEAFE" : "#FEE2E2";
-        const label = reel === "essai" ? `🎁 Essai - ${joursRestants(cab)}j restants` : reel === "abonne" ? `✅ Abonné - ${joursRestants(cab)}j restants` : "⏰ Expiré";
+        const pct = pctCabine(cab);
+        const label = reel === "essai" ? `🎁 Essai - ${joursEssaiRestants(cab)}j / 5 restants` : reel === "abonne" ? `✅ Abonné - ${cab.unites_restantes ?? 0} unités` : "⏰ Expiré / Bloqué";
         return (
           <div key={cab.cabine_code} onClick={() => voirCabine(cab)} style={card(couleur)}>
             <b>{cab.cabine_code}</b> • {cab.nom_cabine}<br />
             <span style={{ fontSize: 13 }}>Ouverture : {new Date(cab.date_ouverture).toLocaleDateString("fr-FR")} • {label}</span><br />
-            <span style={{ fontSize: 12, color: "#475569" }}>Clique pour voir dépôts + photos + problèmes</span>
+            <span style={{ fontSize: 13 }}>🪙 {cab.unites_restantes ?? 0} / {cab.unites_totales || 10} unités - {pct}% consommé {pct >= 90 ? "🔴" : pct >= 80 ? "⚠️" : ""}</span><br />
+            <span style={{ fontSize: 12, color: "#475569" }}>Clique pour voir dépôts + photos + problèmes + envoyer un message</span>
           </div>
         );
       })}
@@ -205,13 +301,22 @@ export default function DG() {
       {selectedCabine && (
         <div style={{ background: "#fff", border: "2px solid #0F172A", borderRadius: 12, padding: "clamp(12px, 4vw, 16px)", marginTop: 16 }}>
           <h3 style={{ fontSize: "clamp(16px, 4.5vw, 19px)", overflowWrap: "anywhere" }}>📁 {selectedCabine.cabine_code} - {selectedCabine.nom_cabine}</h3>
-          <p>Statut : <b>{getStatutReel(selectedCabine)}</b> • Jours restants : {joursRestants(selectedCabine)}<br />
-          Fin essai : {new Date(selectedCabine.trial_end).toLocaleDateString("fr-FR")} • Fin abo : {selectedCabine.abonnement_fin ? new Date(selectedCabine.abonnement_fin).toLocaleDateString("fr-FR") : "-"}</p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
-            <button style={bigBtn("#16A34A")} onClick={() => prolonger(selectedCabine, 7)}>Prolonger 7j - 5.000 FC</button>
-            <button style={bigBtn("#0F172A")} onClick={() => prolonger(selectedCabine, 30)}>Prolonger 30j - 15.000 FC</button>
+          <p>Statut : <b>{getStatutReel(selectedCabine)}</b><br />
+          Essai : {joursEssaiRestants(selectedCabine)}j / 5 restants - Fin : {selectedCabine.trial_end ? new Date(selectedCabine.trial_end).toLocaleDateString("fr-FR") : "-"}<br />
+          Unités : <b>{selectedCabine.unites_restantes ?? 0} / {selectedCabine.unites_totales || 10}</b> - {pctCabine(selectedCabine)}% consommé<br />
+          A acheté : {selectedCabine.a_achete ? "Oui ✅" : "Non - Essai"}</p>
+
+          <h4>🪙 Ajouter des unités manuellement</h4>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
+            {PACKS_DG.map(p => (
+              <button key={p.unites} style={bigBtn("#16A34A")} onClick={() => ajouterUnites(selectedCabine, p.unites)}>+ {p.unites} unités</button>
+            ))}
           </div>
-          <p style={{ fontSize: 12, color: "#64748B" }}>La prolongation s'ajoute aux jours restants, le gérant ne perd rien.</p>
+
+          <h4>📩 Envoyer un message à cette cabine</h4>
+          <textarea style={input} value={msgDG} onChange={e => setMsgDG(e.target.value)} placeholder="Ex: Maintenance demain de 8h à 10h, ne prends pas de dépôts..." />
+          <button style={bigBtn("#0F172A")} onClick={() => envoyerMessageCabine(selectedCabine.cabine_code)}>Envoyer au gérant</button>
+
           <h4>📕 Problèmes ({cabineProblemes.length})</h4>
           {cabineProblemes.map((p: any) => (
             <div key={p.id} style={card("#FEF2F2")}><b>Jeton N°{p.jeton}</b> - {p.nom_complet || "-"} - {p.telephone || "-"}<br />{p.description || ""}</div>
