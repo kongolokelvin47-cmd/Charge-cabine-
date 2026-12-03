@@ -14,7 +14,7 @@ type Cabine = {
   a_achete?: boolean;
 };
 
-const PACKS_DG = [
+const PACKS_DEFAUT = [
   { unites: 50, prix: 5000 },
   { unites: 100, prix: 10000 },
   { unites: 150, prix: 15000 },
@@ -33,19 +33,19 @@ export default function DG() {
   const [cabines, setCabines] = useState<Cabine[]>([]);
   const [codes, setCodes] = useState<any[]>([]);
   const [depositsCount, setDepositsCount] = useState(0);
-  const [filter, setFilter] = useState<"tous" | "essai" | "abonne" | "expire">("tous");
+  const [filter, setFilter] = useState<"tous" | "essai" | "abonne" | "expire" | "suspendu">("tous");
   const [searchCabine, setSearchCabine] = useState("");
   const [selectedCabine, setSelectedCabine] = useState<Cabine | null>(null);
   const [cabineDeposits, setCabineDeposits] = useState<any[]>([]);
   const [cabineProblemes, setCabineProblemes] = useState<any[]>([]);
   const [copied, setCopied] = useState("");
-
-  // --- PAIEMENTS 0825888889 ---
   const [paiements, setPaiements] = useState<any[]>([]);
-
-  // --- MESSAGES DG ---
   const [msgDG, setMsgDG] = useState("");
   const [msgToutes, setMsgToutes] = useState("");
+  const [packs, setPacks] = useState(PACKS_DEFAUT);
+  const [couleurPrincipale, setCouleurPrincipale] = useState("#F97316");
+  const [nomApp, setNomApp] = useState("Cabine Charge");
+  const [showParametres, setShowParametres] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
@@ -55,6 +55,12 @@ export default function DG() {
     if (co) setCodes(co);
     const { count } = await supabase.from("cabine_deposits").select("*", { count: "exact", head: true });
     setDepositsCount(count || 0);
+    const { data: cfg } = await supabase.from("cabine_config").select("*").eq("id", 1).single();
+    if (cfg) {
+      if (cfg.packs) setPacks(cfg.packs);
+      if (cfg.couleur_principale) setCouleurPrincipale(cfg.couleur_principale);
+      if (cfg.nom_app) setNomApp(cfg.nom_app);
+    }
     setLoading(false);
   };
 
@@ -76,7 +82,9 @@ export default function DG() {
     return Math.max(0, Math.ceil((fin - Date.now()) / (1000 * 60 * 60 * 24)));
   };
 
-  const getStatutReel = (cab: Cabine): "essai" | "abonne" | "expire" => {
+  // ✅ INTÉGRÉ : suspendu passe AVANT tout le reste
+  const getStatutReel = (cab: Cabine): "essai" | "abonne" | "expire" | "suspendu" => {
+    if (cab.statut === "suspendu") return "suspendu";
     if (cab.a_achete) {
       if ((cab.unites_restantes ?? 0) <= 0) return "expire";
       return "abonne";
@@ -92,11 +100,10 @@ export default function DG() {
     return tot > 0 ? Math.round(((tot - reste) / tot) * 100) : 0;
   };
 
-  // --- CODES PAR UNITÉS ---
   const genererCode = async (unites: number, prix: number) => {
     const code = `CAB${unites}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const { error } = await supabase.from("cabine_codes").insert({ code, nb_unites: unites, prix_fc: prix });
-    if (error) return alert("Erreur : réessaie, code déjà existant");
+    if (error) return alert("Erreur : réessaie");
     alert(`Code généré : ${code} - ${unites} unités - ${prix.toLocaleString()} FC`);
     loadAll();
   };
@@ -106,24 +113,14 @@ export default function DG() {
     catch { alert(code); }
   };
 
-  // --- PAIEMENTS : VALIDER / REFUSER ---
   const approuverPaiement = async (p: any) => {
     if (!confirm(`Tu as bien reçu ${p.pack_prix.toLocaleString()} FC de ${p.numero_payeur} sur ${NUMERO_DG} ?\nRéf : ${p.reference_transaction}\n\nSi oui, ${p.pack_unites} unités seront ajoutées à ${p.cabine_code}.`)) return;
     await supabase.from("cabine_paiements").update({ statut: "approuve" }).eq("id", p.id);
     const { data: cab } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", p.cabine_code).single();
     if (cab) {
-      await supabase.from("cabine_accounts").update({
-        unites_restantes: (cab.unites_restantes || 0) + p.pack_unites,
-        unites_totales: (cab.unites_totales || 0) + p.pack_unites,
-        a_achete: true
-      }).eq("cabine_code", p.cabine_code);
+      await supabase.from("cabine_accounts").update({ unites_restantes: (cab.unites_restantes || 0) + p.pack_unites, unites_totales: (cab.unites_totales || 0) + p.pack_unites, a_achete: true, statut: "actif" }).eq("cabine_code", p.cabine_code);
     }
-    await supabase.from("cabine_notifications").insert({
-      cabine_code: p.cabine_code,
-      titre: "✅ Paiement validé !",
-      message: `Ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) a été validé. +${p.pack_unites} unités ajoutées. Merci !`,
-      type: "achat"
-    });
+    await supabase.from("cabine_notifications").insert({ cabine_code: p.cabine_code, titre: "✅ Paiement validé !", message: `Ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) a été validé. +${p.pack_unites} unités ajoutées. Merci !`, type: "achat" });
     alert(`✅ ${p.pack_unites} unités ajoutées à ${p.cabine_code}`);
     loadPaiements(); loadAll();
   };
@@ -131,16 +128,10 @@ export default function DG() {
   const refuserPaiement = async (p: any) => {
     if (!confirm(`Refuser ce paiement ? ${p.cabine_code} - ${p.pack_prix.toLocaleString()} FC - Réf ${p.reference_transaction}`)) return;
     await supabase.from("cabine_paiements").update({ statut: "refuse" }).eq("id", p.id);
-    await supabase.from("cabine_notifications").insert({
-      cabine_code: p.cabine_code,
-      titre: "❌ Paiement non trouvé",
-      message: `On n'a pas trouvé ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) sur ${NUMERO_DG}. Vérifie ton SMS et renvoie le bon code.`,
-      type: "alerte"
-    });
+    await supabase.from("cabine_notifications").insert({ cabine_code: p.cabine_code, titre: "❌ Paiement non trouvé", message: `On n'a pas trouvé ton paiement de ${p.pack_prix.toLocaleString()} FC (Réf ${p.reference_transaction}) sur ${NUMERO_DG}. Vérifie ton SMS et renvoie le bon code.`, type: "alerte" });
     loadPaiements();
   };
 
-  // --- MESSAGES DG ---
   const envoyerMessageCabine = async (cabineCode: string) => {
     if (!msgDG.trim()) return alert("Écris ton message");
     await supabase.from("cabine_notifications").insert({ cabine_code: cabineCode, titre: "📩 Message du bureau DG", message: msgDG.trim(), type: "dg" });
@@ -165,24 +156,62 @@ export default function DG() {
     if (p) setCabineProblemes(p);
   };
 
+  // --- CONTRÔLE DG : suspendre / réactiver / annuler / prolonger ---
+  const suspendreCabine = async (cab: Cabine) => {
+    if (!confirm(`⛔ Suspendre ${cab.cabine_code} - ${cab.nom_cabine} ?\nLe gérant ne pourra plus faire de dépôt, même s'il a des unités.\nSes données, son journal et ses dépôts restent intacts, il ne perd rien.`)) return;
+    await supabase.from("cabine_accounts").update({ statut: "suspendu" }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({ cabine_code: cab.cabine_code, titre: "⛔ Compte suspendu", message: "Ton compte a été suspendu par le bureau DG. Contacte le DG pour le réactiver. Tes données sont intactes.", type: "alerte" });
+    alert("Compte suspendu. Ses données ne sont pas touchées.");
+    loadAll();
+    if (selectedCabine?.cabine_code === cab.cabine_code) setSelectedCabine({ ...cab, statut: "suspendu" });
+  };
+
+  const reactiverCabine = async (cab: Cabine) => {
+    if (!confirm(`✅ Réactiver ${cab.cabine_code} - ${cab.nom_cabine} ?\nIl pourra reprendre le travail avec ses unités restantes.`)) return;
+    await supabase.from("cabine_accounts").update({ statut: "actif" }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({ cabine_code: cab.cabine_code, titre: "✅ Compte réactivé", message: "Ton compte a été réactivé par le bureau DG. Tu peux reprendre le travail.", type: "achat" });
+    alert("Compte réactivé");
+    loadAll();
+    if (selectedCabine?.cabine_code === cab.cabine_code) setSelectedCabine({ ...cab, statut: "actif" });
+  };
+
+  const annulerAbonnement = async (cab: Cabine) => {
+    if (!confirm(`❌ Annuler l'abonnement de ${cab.cabine_code} ?\nIl perdra l'accès à ses ${cab.unites_restantes ?? 0} unités restantes.\n⚠️ Ses dépôts, son journal et ses photos NE seront PAS supprimés.`)) return;
+    await supabase.from("cabine_accounts").update({ unites_restantes: 0, a_achete: false, statut: "expire" }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({ cabine_code: cab.cabine_code, titre: "❌ Abonnement annulé", message: "Ton abonnement a été annulé par le bureau DG. Tes anciennes données restent visibles. Achète un nouveau pack pour continuer.", type: "alerte" });
+    alert("Abonnement annulé. Données conservées.");
+    loadAll();
+    if (selectedCabine?.cabine_code === cab.cabine_code) setSelectedCabine({ ...cab, unites_restantes: 0, a_achete: false, statut: "expire" });
+  };
+
+  const prolongerEssai = async (cab: Cabine, jours: number) => {
+    const base = cab.trial_end && new Date(cab.trial_end).getTime() > Date.now() ? new Date(cab.trial_end).getTime() : Date.now();
+    const nouvelleFin = new Date(base + jours * 24 * 60 * 60 * 1000).toISOString();
+    await supabase.from("cabine_accounts").update({ trial_end: nouvelleFin, statut: "essai" }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({ cabine_code: cab.cabine_code, titre: "🎁 Essai prolongé", message: `Ton essai a été prolongé de ${jours} jours par le DG. Nouvelle fin : ${new Date(nouvelleFin).toLocaleDateString("fr-FR")}.`, type: "dg" });
+    alert(`Essai prolongé de ${jours} jours ! Nouvelle fin : ${new Date(nouvelleFin).toLocaleDateString("fr-FR")}`);
+    loadAll();
+    if (selectedCabine?.cabine_code === cab.cabine_code) setSelectedCabine({ ...cab, trial_end: nouvelleFin, statut: "essai" });
+  };
+
   const ajouterUnites = async (cab: Cabine, unites: number) => {
     if (!confirm(`Ajouter ${unites} unités à ${cab.cabine_code} ?`)) return;
-    await supabase.from("cabine_accounts").update({
-      unites_restantes: (cab.unites_restantes || 0) + unites,
-      unites_totales: (cab.unites_totales || 0) + unites,
-      a_achete: true
-    }).eq("cabine_code", cab.cabine_code);
-    await supabase.from("cabine_notifications").insert({
-      cabine_code: cab.cabine_code,
-      titre: "✅ Unités ajoutées par le DG",
-      message: `Le DG t'a ajouté ${unites} unités. Tu as maintenant ${(cab.unites_restantes || 0) + unites} unités.`,
-      type: "achat"
-    });
+    await supabase.from("cabine_accounts").update({ unites_restantes: (cab.unites_restantes || 0) + unites, unites_totales: (cab.unites_totales || 0) + unites, a_achete: true, statut: "actif" }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({ cabine_code: cab.cabine_code, titre: "✅ Unités ajoutées par le DG", message: `Le DG t'a ajouté ${unites} unités. Tu as maintenant ${(cab.unites_restantes || 0) + unites} unités.`, type: "achat" });
     loadAll();
-    if (selectedCabine?.cabine_code === cab.cabine_code) {
-      setSelectedCabine({ ...cab, unites_restantes: (cab.unites_restantes || 0) + unites, unites_totales: (cab.unites_totales || 0) + unites, a_achete: true });
-    }
+    if (selectedCabine?.cabine_code === cab.cabine_code) setSelectedCabine({ ...cab, unites_restantes: (cab.unites_restantes || 0) + unites, unites_totales: (cab.unites_totales || 0) + unites, a_achete: true, statut: "actif" });
     alert(`+${unites} unités ajoutées !`);
+  };
+
+  const sauvegarderParametres = async () => {
+    const { error } = await supabase.from("cabine_config").upsert({ id: 1, packs, couleur_principale: couleurPrincipale, nom_app: nomApp });
+    if (error) return alert("Crée d'abord la table cabine_config dans Supabase, puis réessaie.");
+    alert(`✅ Paramètres enregistrés !\nNom : ${nomApp}\nCouleur : ${couleurPrincipale}\nPacks : ${packs.map(p => `${p.unites}u=${p.prix}FC`).join(", ")}`);
+    setShowParametres(false);
+  };
+
+  const changerPrixPack = (index: number, prix: number) => {
+    setPacks(list => list.map((p, i) => i === index ? { ...p, prix } : p));
   };
 
   const filtered = cabines.filter(c => {
@@ -198,12 +227,12 @@ export default function DG() {
   const nbEssai = cabines.filter(c => getStatutReel(c) === "essai").length;
   const nbAbonne = cabines.filter(c => getStatutReel(c) === "abonne").length;
   const nbExpire = cabines.filter(c => getStatutReel(c) === "expire").length;
+  const nbSuspendu = cabines.filter(c => getStatutReel(c) === "suspendu").length;
   const revenu = codes.filter(c => c.statut === "utilise").reduce((s, c) => s + (c.prix_fc || 0), 0);
-  const revenuPaiements = paiements.length;
     if (!unlock) {
     return (
       <div style={WRAP_LOGIN}>
-        <h1 style={{ fontSize: "clamp(20px, 6vw, 26px)" }}>⚡ Cabine Charge - DG</h1>
+        <h1 style={{ fontSize: "clamp(20px, 6vw, 26px)" }}>⚡ {nomApp} - DG</h1>
         <p style={{ fontSize: 13, color: "#64748B" }}>Espace DG - Vérifié par serveur, PIN jamais dans le code</p>
         <input style={input} type="password" value={pin} onChange={e => setPin(e.target.value)} placeholder="Code PIN DG" onKeyDown={e => e.key === "Enter" && loginDG()} />
         <button style={bigBtn("#0F172A")} onClick={loginDG}>🔓 ENTRER</button>
@@ -214,22 +243,50 @@ export default function DG() {
   return (
     <div style={WRAP}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <h1 style={{ fontSize: "clamp(20px, 5vw, 28px)", margin: 0 }}>📊 DG - Cabine Charge</h1>
-        <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={() => { loadAll(); loadPaiements(); }}>{loading ? "Chargement..." : "🔄 Actualiser"}</button>
+        <h1 style={{ fontSize: "clamp(20px, 5vw, 28px)", margin: 0 }}>📊 DG - {nomApp}</h1>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={() => setShowParametres(!showParametres)}>⚙️ Paramètres</button>
+          <button style={{ ...smallBtn, width: "auto", whiteSpace: "nowrap" }} onClick={() => { loadAll(); loadPaiements(); }}>{loading ? "..." : "🔄 Actualiser"}</button>
+        </div>
       </div>
+
+      {showParametres && (
+        <div style={{ background: "#FFFBEB", border: "2px solid #F97316", borderRadius: 12, padding: 14, marginTop: 12 }}>
+          <h2 style={{ marginTop: 0 }}>⚙️ Paramètres - Prix & Design</h2>
+          <p style={{ fontSize: 13 }}>Change les prix et le design ici, sans toucher au code.</p>
+          <label>Nom de l'app</label>
+          <input style={input} value={nomApp} onChange={e => setNomApp(e.target.value)} placeholder="Cabine Charge" />
+          <label>Couleur principale</label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            {["#F97316", "#16A34A", "#2563EB", "#7C3AED", "#DC2626", "#0F172A"].map(c => (
+              <button key={c} onClick={() => setCouleurPrincipale(c)} style={{ width: 40, height: 40, borderRadius: 99, background: c, border: couleurPrincipale === c ? "3px solid #000" : "1px solid #E2E8F0", cursor: "pointer" }} />
+            ))}
+          </div>
+          <p style={{ fontSize: 12 }}>Couleur : <b>{couleurPrincipale}</b> - Aperçu : <span style={{ background: couleurPrincipale, color: "#fff", padding: "4px 10px", borderRadius: 20 }}>Bouton {nomApp}</span></p>
+          <label>Prix des packs (1 unité = 1 objet)</label>
+          {packs.map((p, i) => (
+            <div key={p.unites} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 6 }}>
+              <span style={{ width: 90, fontSize: 14 }}><b>{p.unites} unités</b></span>
+              <input style={{ ...input, margin: 0 }} type="number" value={p.prix} onChange={e => changerPrixPack(i, Number(e.target.value))} />
+              <span style={{ fontSize: 12 }}>FC</span>
+            </div>
+          ))}
+          <button style={bigBtn("#16A34A")} onClick={sauvegarderParametres}>💾 ENREGISTRER LES PRIX & LE DESIGN</button>
+        </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
         <div style={card("#fff")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{cabines.length}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Cabines total</div></div>
         <div style={card("#DCFCE7")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbEssai}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>En essai 5j</div></div>
         <div style={card("#DBEAFE")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbAbonne}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Abonnés</div></div>
-        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbExpire}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Expirés / Bloqués</div></div>
+        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbExpire}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Expirés</div></div>
+        <div style={card("#FEE2E2")}><b style={{ fontSize: "clamp(20px, 5vw, 22px)" }}>{nbSuspendu}</b><div style={{ fontSize: "clamp(11px, 3vw, 13px)" }}>Suspendus</div></div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8, marginTop: 8 }}>
-        <div style={card("#FFFBEB")}><b>{depositsCount} dépôts</b><div>Toutes cabines</div></div>
+        <div style={card("#FFFBEB")}><b>{depositsCount} dépôts</b><div>Toutes cabines - Lecture seule</div></div>
         <div style={card("#F0FDF4")}><b>{revenu.toLocaleString()} FC</b><div>Revenu codes utilisés</div></div>
       </div>
 
-      {/* PAIEMENTS EN ATTENTE - 0825888889 */}
       <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)", marginTop: 20 }}>💳 Paiements en attente - {NUMERO_DG} ({paiements.length})</h2>
       {paiements.length === 0 && <p>Aucun paiement en attente. ✅</p>}
       {paiements.map(p => (
@@ -238,7 +295,7 @@ export default function DG() {
           Pack : <b>{p.pack_unites} unités - {p.pack_prix.toLocaleString()} FC</b><br />
           Payeur : <b>{p.numero_payeur}</b><br />
           Réf transaction : <b>{p.reference_transaction}</b><br />
-          <div style={{ fontSize: 12 }}>👉 Vérifie dans ton téléphone si tu as reçu {p.pack_prix.toLocaleString()} FC sur {NUMERO_DG}</div>
+          <div style={{ fontSize: 12 }}>👉 Vérifie si tu as reçu {p.pack_prix.toLocaleString()} FC sur {NUMERO_DG}</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 6, marginTop: 8 }}>
             <button style={bigBtn("#16A34A")} onClick={() => approuverPaiement(p)}>✅ J'AI REÇU - VALIDER</button>
             <button style={bigBtn("#DC2626")} onClick={() => refuserPaiement(p)}>❌ REFUSER</button>
@@ -247,52 +304,52 @@ export default function DG() {
       ))}
       <button style={smallBtn} onClick={loadPaiements}>🔄 Actualiser les paiements</button>
 
-      {/* MESSAGE À TOUTES LES CABINES */}
       <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)", marginTop: 20 }}>📩 Message à toutes les cabines</h2>
-      <textarea style={input} value={msgToutes} onChange={e => setMsgToutes(e.target.value)} placeholder="Ex: Maintenance demain de 8h à 10h, ne prenez pas de dépôts..." />
+      <textarea style={input} value={msgToutes} onChange={e => setMsgToutes(e.target.value)} placeholder="Ex: Maintenance demain de 8h à 10h..." />
       <button style={bigBtn("#0F172A")} onClick={envoyerAToutes}>📩 Envoyer à toutes les cabines ({cabines.length})</button>
 
-      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🎟️ Générer un code d'activation - Par unités</h2>
+      <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🎟️ Générer un code - Par unités</h2>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
-        {PACKS_DG.map(p => (
-          <button key={p.unites} style={bigBtn("#16A34A")} onClick={() => genererCode(p.unites, p.prix)}>+ {p.unites} unités - {p.prix.toLocaleString()} FC</button>
+        {packs.map(p => (
+          <button key={p.unites} style={{ ...bigBtn("#16A34A"), background: couleurPrincipale }} onClick={() => genererCode(p.unites, p.prix)}>+ {p.unites} unités - {p.prix.toLocaleString()} FC</button>
         ))}
       </div>
 
       <h3>Codes récents</h3>
       {codes.slice(0, 10).map(c => (
         <div key={c.id} style={card(c.statut === "utilise" ? "#F0FDF4" : "#fff")}>
-          <b style={{ overflowWrap: "anywhere" }}>{c.code}</b> • {c.nb_unites || c.duree_jours || "?"} {c.nb_unites ? "unités" : "jours"} • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
+          <b style={{ overflowWrap: "anywhere" }}>{c.code}</b> • {c.nb_unites || "?"} unités • {c.prix_fc?.toLocaleString()} FC • {c.statut === "utilise" ? `✅ Utilisé par ${c.utilise_par}` : "🟡 Disponible"}
           {c.statut !== "utilise" && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 6, marginTop: 6 }}>
               <button style={smallBtn} onClick={() => copierCode(c.code)}>{copied === c.code ? "✅ Copié !" : "📋 Copier"}</button>
-              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code Cabine Charge : ${c.code} - ${c.nb_unites} unités - ${c.prix_fc} FC. Entre-le dans l'app > Mon compte > Activer.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center" }}>💬 WhatsApp</a>
+              <a href={`https://wa.me/?text=${encodeURIComponent(`Ton code ${nomApp} : ${c.code} - ${c.nb_unites} unités - ${c.prix_fc} FC.`)}`} target="_blank" style={{ ...smallBtn, textDecoration: "none", color: "#000", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center" }}>💬 WhatsApp</a>
             </div>
           )}
         </div>
       ))}
 
       <h2 style={{ fontSize: "clamp(17px, 4.5vw, 20px)" }}>🏪 Toutes les cabines</h2>
-      <input style={input} value={searchCabine} onChange={e => setSearchCabine(e.target.value)} placeholder="Rechercher CAB-001 ou nom de cabine..." />
+      <p style={{ fontSize: 12, color: "#64748B" }}>🔒 Le DG voit les cabines en lecture seule. Il ne peut pas changer le nom d'une cabine, ni supprimer son journal ou ses données. C'est le gérant qui gère son profil.</p>
+      <input style={input} value={searchCabine} onChange={e => setSearchCabine(e.target.value)} placeholder="Rechercher CAB-001 ou nom..." />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-        {(["tous", "essai", "abonne", "expire"] as const).map(f => (
+        {(["tous", "essai", "abonne", "expire", "suspendu"] as const).map(f => (
           <button key={f} onClick={() => setFilter(f)} style={{ padding: "8px 14px", borderRadius: 20, border: filter === f ? "2px solid #0F172A" : "1px solid #E2E8F0", background: filter === f ? "#0F172A" : "#fff", color: filter === f ? "#fff" : "#000", fontSize: "clamp(12px, 3.5vw, 14px)" }}>
-            {f === "tous" ? `Tous (${cabines.length})` : f === "essai" ? `Essai (${nbEssai})` : f === "abonne" ? `Abonnés (${nbAbonne})` : `Expirés (${nbExpire})`}
+            {f === "tous" ? `Tous (${cabines.length})` : f === "essai" ? `Essai (${nbEssai})` : f === "abonne" ? `Abonnés (${nbAbonne})` : f === "expire" ? `Expirés (${nbExpire})` : `Suspendus (${nbSuspendu})`}
           </button>
         ))}
       </div>
 
       {filtered.map(cab => {
         const reel = getStatutReel(cab);
-        const couleur = reel === "essai" ? "#DCFCE7" : reel === "abonne" ? "#DBEAFE" : "#FEE2E2";
+        const couleur = reel === "suspendu" ? "#FECACA" : reel === "essai" ? "#DCFCE7" : reel === "abonne" ? "#DBEAFE" : "#FEE2E2";
         const pct = pctCabine(cab);
-        const label = reel === "essai" ? `🎁 Essai - ${joursEssaiRestants(cab)}j / 5 restants` : reel === "abonne" ? `✅ Abonné - ${cab.unites_restantes ?? 0} unités` : "⏰ Expiré / Bloqué";
+        const label = reel === "suspendu" ? "⛔ Suspendu par le DG" : reel === "essai" ? `🎁 Essai - ${joursEssaiRestants(cab)}j / 5` : reel === "abonne" ? `✅ Abonné - ${cab.unites_restantes ?? 0} unités` : "⏰ Expiré / Bloqué";
         return (
           <div key={cab.cabine_code} onClick={() => voirCabine(cab)} style={card(couleur)}>
             <b>{cab.cabine_code}</b> • {cab.nom_cabine}<br />
             <span style={{ fontSize: 13 }}>Ouverture : {new Date(cab.date_ouverture).toLocaleDateString("fr-FR")} • {label}</span><br />
             <span style={{ fontSize: 13 }}>🪙 {cab.unites_restantes ?? 0} / {cab.unites_totales || 10} unités - {pct}% consommé {pct >= 90 ? "🔴" : pct >= 80 ? "⚠️" : ""}</span><br />
-            <span style={{ fontSize: 12, color: "#475569" }}>Clique pour voir dépôts + photos + problèmes + envoyer un message</span>
+            <span style={{ fontSize: 12, color: "#475569" }}>Clique pour contrôler : suspendre / réactiver / annuler / prolonger / envoyer un message</span>
           </div>
         );
       })}
@@ -301,28 +358,43 @@ export default function DG() {
       {selectedCabine && (
         <div style={{ background: "#fff", border: "2px solid #0F172A", borderRadius: 12, padding: "clamp(12px, 4vw, 16px)", marginTop: 16 }}>
           <h3 style={{ fontSize: "clamp(16px, 4.5vw, 19px)", overflowWrap: "anywhere" }}>📁 {selectedCabine.cabine_code} - {selectedCabine.nom_cabine}</h3>
+          <p style={{ fontSize: 12, color: "#64748B" }}>🔒 Nom géré par le gérant lui-même. Le DG ne peut pas le changer.</p>
           <p>Statut : <b>{getStatutReel(selectedCabine)}</b><br />
           Essai : {joursEssaiRestants(selectedCabine)}j / 5 restants - Fin : {selectedCabine.trial_end ? new Date(selectedCabine.trial_end).toLocaleDateString("fr-FR") : "-"}<br />
           Unités : <b>{selectedCabine.unites_restantes ?? 0} / {selectedCabine.unites_totales || 10}</b> - {pctCabine(selectedCabine)}% consommé<br />
           A acheté : {selectedCabine.a_achete ? "Oui ✅" : "Non - Essai"}</p>
 
+          <h4>🎛️ Contrôle DG - Abonnement</h4>
+          <div style={{ background: "#F8FAFC", padding: 12, borderRadius: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+              {selectedCabine.statut === "suspendu" ? (
+                <button style={bigBtn("#16A34A")} onClick={() => reactiverCabine(selectedCabine)}>✅ RÉACTIVER LE COMPTE</button>
+              ) : (
+                <button style={bigBtn("#DC2626")} onClick={() => suspendreCabine(selectedCabine)}>⛔ SUSPENDRE LE COMPTE</button>
+              )}
+              <button style={bigBtn("#F97316")} onClick={() => annulerAbonnement(selectedCabine)}>❌ ANNULER L'ABONNEMENT</button>
+              <button style={bigBtn("#0F172A")} onClick={() => prolongerEssai(selectedCabine, 5)}>🎁 +5 JOURS D'ESSAI</button>
+            </div>
+            <p style={{ fontSize: 12, color: "#64748B" }}>Suspendre / Annuler ne supprime jamais les données. Le journal, les dépôts et les photos restent intacts.</p>
+          </div>
+
           <h4>🪙 Ajouter des unités manuellement</h4>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
-            {PACKS_DG.map(p => (
+            {packs.map(p => (
               <button key={p.unites} style={bigBtn("#16A34A")} onClick={() => ajouterUnites(selectedCabine, p.unites)}>+ {p.unites} unités</button>
             ))}
           </div>
 
           <h4>📩 Envoyer un message à cette cabine</h4>
-          <textarea style={input} value={msgDG} onChange={e => setMsgDG(e.target.value)} placeholder="Ex: Maintenance demain de 8h à 10h, ne prends pas de dépôts..." />
+          <textarea style={input} value={msgDG} onChange={e => setMsgDG(e.target.value)} placeholder="Ex: Maintenance demain..." />
           <button style={bigBtn("#0F172A")} onClick={() => envoyerMessageCabine(selectedCabine.cabine_code)}>Envoyer au gérant</button>
 
-          <h4>📕 Problèmes ({cabineProblemes.length})</h4>
+          <h4>📕 Problèmes ({cabineProblemes.length}) - Lecture seule</h4>
           {cabineProblemes.map((p: any) => (
             <div key={p.id} style={card("#FEF2F2")}><b>Jeton N°{p.jeton}</b> - {p.nom_complet || "-"} - {p.telephone || "-"}<br />{p.description || ""}</div>
           ))}
           {cabineProblemes.length === 0 && <p>Aucun problème.</p>}
-          <h4>Derniers dépôts (20) avec photos</h4>
+          <h4>Derniers dépôts (20) avec photos - Lecture seule</h4>
           {cabineDeposits.map((d: any) => (
             <div key={d.id} style={card("#F8FAFC")}>
               Jeton N°{d.jeton} • {d.type_objet} • {d.nom_client} • {d.statut} • {new Date(d.heure_depot).toLocaleString("fr-FR")}
