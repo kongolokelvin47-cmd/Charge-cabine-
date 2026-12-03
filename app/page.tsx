@@ -39,6 +39,12 @@ export default function Home() {
   const pctConsomme = unitesTotales > 0 ? Math.round(((unitesTotales - unitesRestantes) / unitesTotales) * 100) : 0;
   const essaiExpire = account && joursEssaiRestants <= 0 && !account?.a_achete;
   const estBloque = account && (unitesRestantes <= 0 || essaiExpire);
+  // ✅ INTÉGRÉ : suspendu - vient du DG, bloque TOUT
+  const estSuspendu = account?.statut === "suspendu";
+
+  // --- 👤 PROFIL GÉRANT : c'est le gérant qui change son nom lui-même ---
+  const [nomCabine, setNomCabine] = useState("");
+  const [editNomCabine, setEditNomCabine] = useState(false);
 
   // --- NOTIFICATIONS ---
   const [notifs, setNotifs] = useState<any[]>([]);
@@ -58,7 +64,7 @@ export default function Home() {
     }
     if (data) {
       setAccount(data);
-      // Essai 5 jours : si trial_end vide, on prend date_ouverture + 5 jours
+      setNomCabine(data.nom_cabine || "Ma Cabine");
       const fin = data.trial_end ? new Date(data.trial_end) : new Date(new Date(data.created_at || Date.now()).getTime() + 5 * 24 * 60 * 60 * 1000);
       setDateFinEssai(fin.toLocaleDateString("fr-FR"));
       setJoursEssaiRestants(Math.max(0, Math.ceil((fin.getTime() - Date.now()) / (1000 * 60 * 60 * 24))));
@@ -84,7 +90,6 @@ export default function Home() {
 
   useEffect(() => { checkAccount(); load(); loadNotifs(); }, [cabineCode]);
 
-  // Alerte auto - une seule fois par seuil
   useEffect(() => {
     if (!account || notifs.length === 0) return;
     if (pctConsomme >= 90 && pctConsomme < 100 && !notifs.some(n => n.titre === "⚠️ 90% consommé")) {
@@ -101,6 +106,17 @@ export default function Home() {
   const marquerLues = async () => {
     await supabase.from("cabine_notifications").update({ lu: true }).eq("cabine_code", cabineCode).eq("lu", false);
     loadNotifs();
+  };
+
+  // 👤 Sauvegarder le nom de MA cabine - SEUL le gérant peut le faire
+  const sauvegarderNomCabine = async () => {
+    if (!nomCabine.trim()) return alert("Mets un nom pour ta cabine");
+    if (estSuspendu) return alert("⛔ Compte suspendu. Tu ne peux pas changer ton profil tant que le DG ne t'a pas réactivé.");
+    const { error } = await supabase.from("cabine_accounts").update({ nom_cabine: nomCabine.trim() }).eq("cabine_code", cabineCode);
+    if (error) return alert("Erreur : " + error.message);
+    setEditNomCabine(false);
+    checkAccount();
+    alert(`✅ Nom de cabine changé : ${nomCabine.trim()}`);
   };
 
   const enCharge = deposits.filter(d => d.statut === "en_charge").length;
@@ -131,6 +147,7 @@ export default function Home() {
   };
 
   const handleDepot = async () => {
+    if (estSuspendu) return alert("⛔ Compte suspendu par le DG. Contacte le DG pour réactiver.");
     if (estBloque) return alert("⏰ Essai de 5 jours terminé ou plus d'unités. Achète un pack.");
     if (!nom.trim()) return alert("Nom du client obligatoire");
     if (unitesRestantes < objets.length) return alert(`Tu as ${unitesRestantes} unités, mais tu veux déposer ${objets.length} objets.`);
@@ -161,6 +178,7 @@ export default function Home() {
   };
 
   const handleRetrait = async (d: Deposit) => {
+    if (estSuspendu) return alert("⛔ Compte suspendu. Contacte le DG.");
     if (!confirm(`Confirmer retrait Jeton N°${d.jeton} - ${d.nom_client} ?`)) return;
     await supabase.from("cabine_deposits").update({ statut: "retire", heure_retrait: new Date().toISOString() }).eq("id", d.id);
     await supabase.from("cabine_journal").insert({ cabine_code: cabineCode, action: "retrait", jeton: d.jeton, type_objet: d.type_objet, nom_client: d.nom_client });
@@ -175,7 +193,6 @@ export default function Home() {
     setShowProbleme(false); setSelected(null); setProb({ nom_complet: "", adresse: "", telephone: "", description: "" }); load();
   };
 
-  // --- PAIEMENT SUR NUMÉRO PERSONNEL 0825888889 ---
   const demanderPaiement = async () => {
     if (!packChoisi) return alert("Choisis d'abord un pack");
     if (!numeroPayeur.trim()) return alert("Mets le numéro qui a payé");
@@ -210,7 +227,24 @@ export default function Home() {
 
   const filtered = deposits.filter(d => search === "" || d.jeton.includes(search));
   const lampe = (s: string) => s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème";
-    // ÉCRAN BLOQUÉ - Essai 5 jours OU plus d'unités
+
+  // ✅ ÉCRAN SUSPENDU - EN 1ÈRE POSITION, AVANT TOUT
+  if (estSuspendu) {
+    return (
+      <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: 16, textAlign: "center", boxSizing: "border-box" }}>
+        <h1>⚡ Cabine Charge</h1>
+        <div style={{ background: "#FEE2E2", padding: 16, borderRadius: 12 }}>
+          <h2>⛔ Compte suspendu</h2>
+          <p>Ton compte a été suspendu par le bureau DG.<br />Contacte le DG pour le réactiver.</p>
+          <p style={{ fontSize: 13 }}>Cabine : <b>{cabineCode}</b> - <b>{account?.nom_cabine}</b><br />Tes données sont intactes.</p>
+          <p style={{ fontSize: 12 }}>Tu ne peux pas faire de dépôt, ni retirer, ni changer ton profil tant que tu es suspendu.</p>
+        </div>
+        <button style={{ ...smallBtn, marginTop: 12 }} onClick={() => checkAccount()}>🔄 Vérifier si le DG m'a réactivé</button>
+      </div>
+    );
+  }
+
+  // ÉCRAN BLOQUÉ - Essai 5 jours OU plus d'unités
   if (estBloque && tab !== "compte" && tab !== "notifs") {
     return (
       <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: "clamp(10px, 3vw, 16px)", boxSizing: "border-box" }}>
@@ -235,15 +269,13 @@ export default function Home() {
       </div>
     );
   }
-
-  return (
+    return (
     <div style={WRAP}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)", margin: 0 }}>⚡ Cabine Charge</h1>
         <button onClick={() => { setTab("notifs"); marquerLues(); }} style={{ border: "none", background: "#fff", fontSize: 22, cursor: "pointer", position: "relative" }}>🔔{nbNonLues > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#DC2626", color: "#fff", fontSize: 10, padding: "2px 5px", borderRadius: 99 }}>{nbNonLues}</span>}</button>
       </div>
 
-      {/* ALERTES CONSOMMATION */}
       {pctConsomme >= 90 && (
         <div style={{ background: "#FEE2E2", border: "2px solid #DC2626", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
           🔴 <b>Tu as consommé {pctConsomme}% de tes unités !</b><br />Il ne te reste que {unitesRestantes} unités. Achète un pack vite pour ne pas être bloqué.
@@ -261,7 +293,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* ESSAI 5 JOURS */}
       {!account?.a_achete ? (
         <div style={{ background: joursEssaiRestants <= 1 ? "#FEE2E2" : "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
           🎁 <b>Essai gratuit : {joursEssaiRestants} jour(s) restant(s) sur 5</b> - Fin le {dateFinEssai}<br />
@@ -310,7 +341,7 @@ export default function Home() {
             <button style={smallBtn} onClick={() => setTab("carnet")}>📕 Carnet ({problemes})</button>
             <button style={smallBtn} onClick={() => setTab("journal")}>📓 Journal</button>
           </div>
-          <h3>En charge maintenant</h3>
+          <h3>En charge maintenant - {account?.nom_cabine}</h3>
           {deposits.filter(d => d.statut === "en_charge").slice(0, 5).map(d => (
             <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
               <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}<div>{lampe(d.statut)}</div>
@@ -386,10 +417,30 @@ export default function Home() {
 
       {tab === "compte" && (
         <div>
-          <h2>Mon compte - Acheter des unités</h2>
-          <div style={card("#fff")}>Cabine : <b>{cabineCode}</b><br />Essai : <b>{joursEssaiRestants} jour(s) / 5</b> - Fin : {dateFinEssai}<br />Unités : <b>{unitesRestantes} / {unitesTotales}</b> - {pctConsomme}% consommé<br />Statut : <b>{estBloque ? "Bloqué ⏰" : "Actif ✅"}</b></div>
+          <h2>Mon compte</h2>
+          {/* 👤 PROFIL GÉRANT - C'est le gérant qui change son nom lui-même */}
+          <div style={card("#FFFBEB")}>
+            <b>👤 Mon profil - Ma cabine</b>
+            <p style={{ fontSize: 12, color: "#64748B", margin: "4px 0" }}>C'est toi, le gérant, qui gères ton nom de cabine. Le DG ne peut pas le changer.</p>
+            <div style={{ fontSize: 13 }}>Code : <b>{cabineCode}</b></div>
+            {!editNomCabine ? (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 6 }}>
+                <span style={{ fontSize: 16 }}>Nom : <b>{account?.nom_cabine || "Ma Cabine"}</b></span>
+                <button style={{ ...smallBtn, width: "auto", padding: "8px 12px" }} onClick={() => { setNomCabine(account?.nom_cabine || ""); setEditNomCabine(true); }}>✏️ Changer mon nom</button>
+              </div>
+            ) : (
+              <div style={{ marginTop: 6 }}>
+                <input style={input} value={nomCabine} onChange={e => setNomCabine(e.target.value)} placeholder="Ex: Cabine Charge - Marché Central" />
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <button style={bigBtn("#16A34A")} onClick={sauvegarderNomCabine}>💾 Enregistrer</button>
+                  <button style={smallBtn} onClick={() => setEditNomCabine(false)}>Annuler</button>
+                </div>
+              </div>
+            )}
+            <div style={{ fontSize: 13, marginTop: 8 }}>Essai : <b>{joursEssaiRestants} jour(s) / 5</b> - Fin : {dateFinEssai}<br />Unités : <b>{unitesRestantes} / {unitesTotales}</b> - {pctConsomme}% consommé<br />Statut : <b>{estSuspendu ? "Suspendu ⛔" : estBloque ? "Bloqué ⏰" : "Actif ✅"}</b></div>
+          </div>
 
-          <h3>1. Choisis ton pack</h3>
+          <h3>Acheter des unités</h3>
           {PACKS.map(p => (
             <div key={p.unites} onClick={() => setPackChoisi(p)} style={{ ...card(packChoisi?.unites === p.unites ? "#DCFCE7" : "#FFFBEB"), border: packChoisi?.unites === p.unites ? "2px solid #16A34A" : "1px solid #E2E8F0" }}>
               <b>{p.unites} unités - {p.prix.toLocaleString()} FC</b> {packChoisi?.unites === p.unites && "✅"}
@@ -399,16 +450,16 @@ export default function Home() {
 
           {packChoisi && (
             <div style={{ background: "#F0FDF4", padding: 14, borderRadius: 12, marginTop: 10 }}>
-              <h3 style={{ marginTop: 0 }}>2. Paie sur ce numéro</h3>
+              <h3 style={{ marginTop: 0 }}>Paie sur ce numéro</h3>
               <p>Envoie <b>{packChoisi.prix.toLocaleString()} FC</b> par Mobile Money sur :</p>
               <div style={{ background: "#fff", padding: 12, borderRadius: 10, textAlign: "center", border: "2px dashed #16A34A" }}>
                 <div style={{ fontSize: 28, fontWeight: 800, letterSpacing: 1 }}>{NUMERO_DG}</div>
                 <div style={{ fontSize: 12 }}>M-Pesa / Orange Money / Airtel Money</div>
               </div>
-              <p style={{ fontSize: 13 }}>Après le paiement, tu vas recevoir un SMS avec un code (ex : MP240123...). Copie ce code ici.</p>
-              <label>3. Ton numéro qui a payé *</label>
+              <p style={{ fontSize: 13 }}>Après le paiement, tu vas recevoir un SMS avec un code. Copie ce code ici.</p>
+              <label>Ton numéro qui a payé *</label>
               <input style={input} value={numeroPayeur} onChange={e => setNumeroPayeur(e.target.value)} placeholder="Ex: 0812345678" inputMode="tel" />
-              <label>4. Code de transaction reçu par SMS *</label>
+              <label>Code de transaction reçu par SMS *</label>
               <input style={input} value={refTransaction} onChange={e => setRefTransaction(e.target.value)} placeholder="Ex: MP240123456" />
               <button style={bigBtn("#16A34A")} onClick={demanderPaiement}>✅ J'AI PAYÉ, VÉRIFIER MON PAIEMENT</button>
               <p style={{ fontSize: 12, textAlign: "center" }}>Le DG vérifie en quelques minutes. Tu reçois tes unités dès qu'il approuve.</p>
@@ -418,7 +469,7 @@ export default function Home() {
           {paiementEnvoye && <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>🕐 Demande envoyée. Va dans 🔔 Notifications pour voir quand c'est validé.</div>}
 
           <h3 style={{ marginTop: 16 }}>Tu as déjà un code d'activation ?</h3>
-          <label>Code reçu sur WhatsApp</label>
+          <label>Code reçu sur 【entity-WhatsApp¦canonical_name=WhatsApp】</label>
           <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Ex: CAB100-ABC123" />
           <button style={bigBtn("#0F172A")} onClick={activerAbonnement}>Activer avec un code</button>
         </div>
