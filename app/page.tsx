@@ -30,7 +30,6 @@ export default function Home() {
   const [codeActivation, setCodeActivation] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // --- COMPTE + ESSAI 5 JOURS ---
   const [account, setAccount] = useState<any>(null);
   const [joursEssaiRestants, setJoursEssaiRestants] = useState(5);
   const [dateFinEssai, setDateFinEssai] = useState("");
@@ -39,18 +38,14 @@ export default function Home() {
   const pctConsomme = unitesTotales > 0 ? Math.round(((unitesTotales - unitesRestantes) / unitesTotales) * 100) : 0;
   const essaiExpire = account && joursEssaiRestants <= 0 && !account?.a_achete;
   const estBloque = account && (unitesRestantes <= 0 || essaiExpire);
-  // ✅ INTÉGRÉ : suspendu - vient du DG, bloque TOUT
   const estSuspendu = account?.statut === "suspendu";
 
-  // --- 👤 PROFIL GÉRANT : c'est le gérant qui change son nom lui-même ---
   const [nomCabine, setNomCabine] = useState("");
   const [editNomCabine, setEditNomCabine] = useState(false);
 
-  // --- NOTIFICATIONS ---
   const [notifs, setNotifs] = useState<any[]>([]);
   const nbNonLues = notifs.filter(n => !n.lu).length;
 
-  // --- PAIEMENT NUMÉRO PERSONNEL ---
   const [packChoisi, setPackChoisi] = useState<{ unites: number; prix: number } | null>(null);
   const [numeroPayeur, setNumeroPayeur] = useState("");
   const [refTransaction, setRefTransaction] = useState("");
@@ -108,7 +103,6 @@ export default function Home() {
     loadNotifs();
   };
 
-  // 👤 Sauvegarder le nom de MA cabine - SEUL le gérant peut le faire
   const sauvegarderNomCabine = async () => {
     if (!nomCabine.trim()) return alert("Mets un nom pour ta cabine");
     if (estSuspendu) return alert("⛔ Compte suspendu. Tu ne peux pas changer ton profil tant que le DG ne t'a pas réactivé.");
@@ -140,13 +134,12 @@ export default function Home() {
   const uploadPhoto = async (file: File, jetonValue: string, num: number) => {
     const ext = file.name.split(".").pop() || "jpg";
     const fileName = `${cabineCode}_${jetonValue}_${num}_${Date.now()}.${ext}`;
-    const { error } = await supabase.storage.from("cabine-photos").upload(fileName, file, { upsert: true });
+    const { error } = await supabase.storage.from("cabine-charge-photos").upload(fileName, file, { upsert: true });
     if (error) throw error;
-    const { data } = supabase.storage.from("cabine-photos").getPublicUrl(fileName);
+    const { data } = supabase.storage.from("cabine-charge-photos").getPublicUrl(fileName);
     return data.publicUrl;
   };
-
-  const handleDepot = async () => {
+    const handleDepot = async () => {
     if (estSuspendu) return alert("⛔ Compte suspendu par le DG. Contacte le DG pour réactiver.");
     if (estBloque) return alert("⏰ Essai de 5 jours terminé ou plus d'unités. Achète un pack.");
     if (!nom.trim()) return alert("Nom du client obligatoire");
@@ -227,9 +220,7 @@ export default function Home() {
 
   const filtered = deposits.filter(d => search === "" || d.jeton.includes(search));
   const lampe = (s: string) => s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème";
-
-  // ✅ ÉCRAN SUSPENDU - EN 1ÈRE POSITION, AVANT TOUT
-  if (estSuspendu) {
+    if (estSuspendu) {
     return (
       <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: 16, textAlign: "center", boxSizing: "border-box" }}>
         <h1>⚡ Cabine Charge</h1>
@@ -244,7 +235,6 @@ export default function Home() {
     );
   }
 
-  // ÉCRAN BLOQUÉ - Essai 5 jours OU plus d'unités
   if (estBloque && tab !== "compte" && tab !== "notifs") {
     return (
       <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: "clamp(10px, 3vw, 16px)", boxSizing: "border-box" }}>
@@ -418,7 +408,6 @@ export default function Home() {
       {tab === "compte" && (
         <div>
           <h2>Mon compte</h2>
-          {/* 👤 PROFIL GÉRANT - C'est le gérant qui change son nom lui-même */}
           <div style={card("#FFFBEB")}>
             <b>👤 Mon profil - Ma cabine</b>
             <p style={{ fontSize: 12, color: "#64748B", margin: "4px 0" }}>C'est toi, le gérant, qui gères ton nom de cabine. Le DG ne peut pas le changer.</p>
@@ -469,7 +458,7 @@ export default function Home() {
           {paiementEnvoye && <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>🕐 Demande envoyée. Va dans 🔔 Notifications pour voir quand c'est validé.</div>}
 
           <h3 style={{ marginTop: 16 }}>Tu as déjà un code d'activation ?</h3>
-          <label>Code reçu sur 【entity-WhatsApp¦canonical_name=WhatsApp】</label>
+          <label>Code reçu sur WhatsApp</label>
           <input style={input} value={codeActivation} onChange={e => setCodeActivation(e.target.value)} placeholder="Ex: CAB100-ABC123" />
           <button style={bigBtn("#0F172A")} onClick={activerAbonnement}>Activer avec un code</button>
         </div>
