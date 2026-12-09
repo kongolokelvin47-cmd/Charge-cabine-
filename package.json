@@ -1,22 +1,23 @@
 {
-  "name": "cabine-charge",
-  "version": "1.0.0",
+  "name": "charge-cabine",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "【entity-next¦canonical_name=Next】 dev",
-    "build": "【entity-next¦canonical_name=Next】 build",
-    "start": "【entity-next¦canonical_name=Next】 start"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
   },
   "dependencies": {
-    "【entity-next¦canonical_name=Next】": "14.2.5",
+    "next": "14.2.5",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "@supabase/supabase-js": "^2.45.0"
+    "@supabase/supabase-js": "^2.44.4"
   },
   "devDependencies": {
-    "typescript": "^5.0.0",
     "@types/node": "^20.0.0",
-    "@types/react": "^18.0.0",
-    "@types/react-dom": "^18.0.0"
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "typescript": "^5.5.0"
   }
 }
