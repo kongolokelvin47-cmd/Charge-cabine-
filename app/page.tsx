@@ -238,6 +238,20 @@ export default function Home() {
     if (tab === "notifs") loadNotifs(cabineCode);
   }, [tab, ecran, cabineCode, loadJournal, loadDeposits, loadCarnetDetails, loadNotifs]);
 
+  const genererCodeCabineUnique = async (): Promise<string> => {
+    for (let i = 0; i < 6; i++) {
+      const suffixe = Math.random().toString(36).substring(2, 6).toUpperCase();
+      const candidat = `CAB-${suffixe}`;
+      const { data: existant } = await supabase
+        .from("cabine_accounts")
+        .select("cabine_code")
+        .eq("cabine_code", candidat)
+        .maybeSingle();
+      if (!existant) return candidat;
+    }
+    return `CAB-${Date.now().toString().slice(-5)}`;
+  };
+
   // --- CRÉATION DE CABINE PAR LE GÉRANT ---
   const handleCreerCabine = async (e: any) => {
     e.preventDefault();
@@ -274,7 +288,7 @@ export default function Home() {
         return;
       }
 
-      const nouveauCode = `CAB-${Math.floor(1000 + Math.random() * 9000)}`;
+      const nouveauCode = await genererCodeCabineUnique();
       const trialEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
 
       const { error } = await supabase.from("cabine_accounts").insert({
