@@ -5,6 +5,9 @@ import { supabase } from "../../lib/supabase";
 type Cabine = {
   cabine_code: string;
   nom_cabine: string;
+  nom_gerant?: string;
+  prenom_gerant?: string;
+  email_recuperation?: string;
   date_ouverture?: string;
   created_at?: string;
   trial_end?: string | null;
@@ -60,6 +63,14 @@ export default function DG() {
   const [depositsCount, setDepositsCount] = useState(0);
   const [filter, setFilter] = useState<"tous" | "essai" | "abonne" | "expire" | "suspendu">("tous");
   const [searchCabine, setSearchCabine] = useState("");
+
+  // Création d'une boutique / cabine par le DG
+  const [showCreateBoutique, setShowCreateBoutique] = useState(false);
+  const [newNomGerant, setNewNomGerant] = useState("");
+  const [newPrenomGerant, setNewPrenomGerant] = useState("");
+  const [newNomEtab, setNewNomEtab] = useState("");
+  const [newGmail, setNewGmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
 
   const [selectedCabine, setSelectedCabine] = useState<Cabine | null>(null);
   const [cabineDeposits, setCabineDeposits] = useState<any[]>([]);
@@ -138,6 +149,54 @@ export default function DG() {
     }
   };
 
+  const creerBoutiquePourCabine = async (e: any) => {
+    e.preventDefault();
+    if (busyAction) return;
+    const nomG = newNomGerant.trim();
+    const prenomG = newPrenomGerant.trim();
+    const etab = newNomEtab.trim();
+    const gmail = newGmail.trim().toLowerCase();
+    const pwd = newPassword.trim();
+
+    if (!nomG || !prenomG || !etab || !gmail || !pwd) {
+      return alert("Remplis tous les champs : Nom, Prénom, Établissement, Gmail et Mot de passe.");
+    }
+
+    setBusyAction(true);
+    try {
+      const codeCabine = `CAB-${Math.floor(1000 + Math.random() * 9000)}`;
+      const trialEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+
+      const { error } = await supabase.from("cabine_accounts").insert({
+        cabine_code: codeCabine,
+        nom_cabine: etab,
+        nom_gerant: nomG,
+        prenom_gerant: prenomG,
+        email_recuperation: gmail,
+        mot_de_passe: pwd,
+        date_ouverture: new Date().toISOString(),
+        trial_end: trialEnd,
+        statut: "essai",
+        unites_restantes: 10,
+        unites_totales: 10,
+        a_achete: false,
+      });
+
+      if (error) return alert("Erreur lors de la création de la boutique : " + error.message);
+
+      setNewNomGerant("");
+      setNewPrenomGerant("");
+      setNewNomEtab("");
+      setNewGmail("");
+      setNewPassword("");
+      setShowCreateBoutique(false);
+      await loadAll();
+      alert(`✅ Boutique créée !\nCode cabine : ${codeCabine}\nÉtablissement : ${etab}`);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const getDateOuverture = (cab: Cabine) => new Date(cab.date_ouverture || cab.created_at || Date.now());
 
   const joursEssaiRestants = (cab: Cabine) => {
@@ -198,7 +257,7 @@ export default function DG() {
     if (busyAction) return;
     if (
       !confirm(
-        `Confirmer la réception de ${Number(p.pack_prix || 0).toLocaleString()} FC de ${p.numero_payeur} sur ${NUMERO_DG} ?\nRéf : ${p.reference_transaction}\n\n+${p.pack_unites} unités seront créditées à ${p.cabine_code}.`
+        `Confirmer la réception de ${Number(p.pack_prix || 0).toLocaleString()} FC de ${p.numero_payeur} sur ${NUMERO_DG} ?\nRéf : ${p.reference_transaction}\n\nL'abonnement de ${p.cabine_code} (+${p.pack_unites} unités) sera activé instantanément.`
       )
     ) {
       return;
@@ -220,30 +279,37 @@ export default function DG() {
       }
       await supabase.from("cabine_notifications").insert({
         cabine_code: p.cabine_code,
-        titre: "✅ Paiement validé !",
-        message: `Ton paiement de ${Number(p.pack_prix || 0).toLocaleString()} FC (Réf ${p.reference_transaction}) a été validé. +${p.pack_unites} unités ajoutées.`,
+        titre: "✅ Abonnement activé !",
+        message: `Ton dépôt de ${Number(p.pack_prix || 0).toLocaleString()} FC (Réf ${p.reference_transaction}) a été validé. Ton abonnement (+${p.pack_unites} unités) est activé instantanément.`,
         type: "achat",
       });
       await Promise.all([loadPaiements(), loadAll()]);
-      alert(`✅ +${p.pack_unites} unités ajoutées à ${p.cabine_code}`);
+      alert(`✅ Abonnement activé (+${p.pack_unites} unités) pour ${p.cabine_code}`);
     } finally {
       setBusyAction(false);
     }
   };
 
-  const refuserPaiement = async (p: any) => {
+  const marquerNonRecu = async (p: any) => {
     if (busyAction) return;
-    if (!confirm(`Refuser le paiement de ${p.cabine_code} (${Number(p.pack_prix || 0).toLocaleString()} FC - Réf ${p.reference_transaction}) ?`)) return;
+    if (
+      !confirm(
+        `Signaler comme NON REÇU le dépôt de ${p.cabine_code} (${Number(p.pack_prix || 0).toLocaleString()} FC - Réf ${p.reference_transaction}) ?\nLa cabine sera notifiée que le paiement n'a pas eu lieu.`
+      )
+    ) {
+      return;
+    }
     setBusyAction(true);
     try {
-      await supabase.from("cabine_paiements").update({ statut: "refuse" }).eq("id", p.id);
+      await supabase.from("cabine_paiements").update({ statut: "non_recu" }).eq("id", p.id);
       await supabase.from("cabine_notifications").insert({
         cabine_code: p.cabine_code,
-        titre: "❌ Paiement non trouvé",
-        message: `Paiement de ${Number(p.pack_prix || 0).toLocaleString()} FC (Réf ${p.reference_transaction}) non trouvé sur ${NUMERO_DG}. Vérifie ton SMS et réessaie.`,
+        titre: "❌ Paiement non reçu",
+        message: `Le dépôt de ${Number(p.pack_prix || 0).toLocaleString()} FC (Réf ${p.reference_transaction}) n'a pas eu lieu sur ${NUMERO_DG}. Aucun abonnement n'a été activé.`,
         type: "alerte",
       });
       await loadPaiements();
+      alert(`❌ Paiement marqué "Non reçu" et cabine ${p.cabine_code} notifiée.`);
     } finally {
       setBusyAction(false);
     }
@@ -449,7 +515,14 @@ export default function DG() {
       if (filter !== "tous" && reel !== filter) return false;
       if (searchCabine.trim()) {
         const q = searchCabine.trim().toLowerCase();
-        if (!c.cabine_code.toLowerCase().includes(q) && !(c.nom_cabine || "").toLowerCase().includes(q)) return false;
+        if (
+          !c.cabine_code.toLowerCase().includes(q) &&
+          !(c.nom_cabine || "").toLowerCase().includes(q) &&
+          !(c.nom_gerant || "").toLowerCase().includes(q) &&
+          !(c.prenom_gerant || "").toLowerCase().includes(q)
+        ) {
+          return false;
+        }
       }
       return true;
     });
@@ -492,10 +565,16 @@ export default function DG() {
         <div>
           <h1 style={{ fontSize: "clamp(20px, 5vw, 26px)", margin: 0 }}>📊 Bureau DG — {nomApp}</h1>
           <div style={{ fontSize: 12, color: "#64748B" }}>
-            Pilotage des cabines, paiements ({NUMERO_DG}) et abonnements
+            Pilotage des boutiques, paiements ({NUMERO_DG}) et abonnements
           </div>
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button
+            style={{ ...smallBtn, background: "#F97316", color: "#fff", border: "none" }}
+            onClick={() => setShowCreateBoutique(!showCreateBoutique)}
+          >
+            ➕ Créer une boutique
+          </button>
           <button style={smallBtn} onClick={() => setShowParametres(!showParametres)}>
             ⚙️ Paramètres
           </button>
@@ -511,6 +590,45 @@ export default function DG() {
           </button>
         </div>
       </div>
+
+      {showCreateBoutique && (
+        <form
+          onSubmit={creerBoutiquePourCabine}
+          style={{ background: "#FFF7ED", border: "2px solid #F97316", borderRadius: 12, padding: 14, marginTop: 12 }}
+        >
+          <h2 style={{ marginTop: 0, fontSize: 18 }}>🏪 Créer une boutique pour un compte cabine</h2>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Nom *</label>
+              <input style={input} value={newNomGerant} onChange={e => setNewNomGerant(e.target.value)} placeholder="Nom du gérant" />
+            </div>
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Prénom *</label>
+              <input style={input} value={newPrenomGerant} onChange={e => setNewPrenomGerant(e.target.value)} placeholder="Prénom du gérant" />
+            </div>
+          </div>
+          <label style={{ fontSize: 13, fontWeight: 600 }}>Nom de l'établissement (Cabine) *</label>
+          <input style={input} value={newNomEtab} onChange={e => setNewNomEtab(e.target.value)} placeholder="Ex: Cabine Charge Rond-Point" />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Gmail de récupération *</label>
+              <input style={input} type="email" value={newGmail} onChange={e => setNewGmail(e.target.value)} placeholder="exemple@gmail.com" />
+            </div>
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Mot de passe *</label>
+              <input style={input} value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Mot de passe cabine" />
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <button type="submit" style={bigBtn("#16A34A")} disabled={busyAction}>
+              {busyAction ? "Création..." : "✅ Créer la boutique"}
+            </button>
+            <button type="button" style={smallBtn} onClick={() => setShowCreateBoutique(false)}>
+              Annuler
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Barre de navigation professionnelle */}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 14, marginBottom: 12 }}>
@@ -664,12 +782,26 @@ export default function DG() {
               <div style={{ fontSize: 13 }}>
                 Payeur : <b>{p.numero_payeur}</b> • Réf SMS : <b>{p.reference_transaction}</b>
               </div>
+
+              {p.preuve_url && (
+                <div style={{ marginTop: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>📎 Capture du dépôt :</div>
+                  <a href={p.preuve_url} target="_blank" rel="noreferrer">
+                    <img
+                      src={p.preuve_url}
+                      alt="Capture dépôt"
+                      style={{ width: "100%", maxHeight: 300, objectFit: "contain", borderRadius: 10, background: "#fff", border: "1px solid #CBD5E1" }}
+                    />
+                  </a>
+                </div>
+              )}
+
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8, marginTop: 10 }}>
                 <button style={bigBtn("#16A34A")} onClick={() => approuverPaiement(p)} disabled={busyAction}>
                   ✅ Valider (+{p.pack_unites} u)
                 </button>
-                <button style={bigBtn("#DC2626")} onClick={() => refuserPaiement(p)} disabled={busyAction}>
-                  ❌ Refuser
+                <button style={bigBtn("#DC2626")} onClick={() => marquerNonRecu(p)} disabled={busyAction}>
+                  ❌ Non reçu
                 </button>
               </div>
             </div>
@@ -739,7 +871,7 @@ export default function DG() {
             style={input}
             value={searchCabine}
             onChange={e => setSearchCabine(e.target.value)}
-            placeholder="Rechercher par code (CAB-001) ou nom..."
+            placeholder="Rechercher par code (CAB-001), nom ou gérant..."
           />
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
@@ -792,7 +924,7 @@ export default function DG() {
                   <span style={{ fontSize: 12, fontWeight: 700 }}>{label}</span>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 4, color: "#334155" }}>
-                  Ouverture : {getDateOuverture(cab).toLocaleDateString("fr-FR")} • Unités :{" "}
+                  Gérant : <b>{cab.prenom_gerant || ""} {cab.nom_gerant || "-"}</b> • Ouverture : {getDateOuverture(cab).toLocaleDateString("fr-FR")} • Unités :{" "}
                   <b>
                     {cab.unites_restantes ?? 0} / {cab.unites_totales || 10}
                   </b>{" "}
@@ -817,6 +949,8 @@ export default function DG() {
           </div>
 
           <p style={{ fontSize: 13, marginTop: 10 }}>
+            Gérant : <b>{selectedCabine.prenom_gerant || ""} {selectedCabine.nom_gerant || "-"}</b> • Gmail : <b>{selectedCabine.email_recuperation || "-"}</b>
+            <br />
             Statut : <b>{getStatutReel(selectedCabine)}</b> • Unités :{" "}
             <b>
               {selectedCabine.unites_restantes ?? 0} / {selectedCabine.unites_totales || 10}
