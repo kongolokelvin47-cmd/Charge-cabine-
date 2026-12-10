@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase, Deposit } from "../lib/supabase";
 
 const TYPES = ["Téléphone", "Batterie", "Ventilo", "Ordinateur", "Powerbank", "Autre"];
@@ -11,7 +11,8 @@ const PACKS = [
   { unites: 300, prix: 30000 },
 ];
 const NUMERO_DG = "0825888889";
-const BUCKET_NAME = "cabine-charge-photos";[span_0](start_span)[span_0](end_span)
+const CODE_ACCES_DG = "DG2026";
+const BUCKET_NAME = "cabine-charge-photos";
 
 type ObjetForm = {
   id: number;
@@ -44,8 +45,8 @@ const WRAP: any = {
   boxSizing: "border-box",
 };
 
-// Compression lourde côté client (max 720px, qualité 0.55) pour économiser l'espace Storage et la RAM mobile
-const compressImage = (file: File, maxWidth = 720, quality = 0.55): Promise<File> => {
+// Compression légère/rapide (max 640px, qualité 0.50) pour garder l'app fluide et économiser les 50 Mo
+const compressImage = (file: File, maxWidth = 640, quality = 0.5): Promise<File> => {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const tempUrl = URL.createObjectURL(file);
@@ -98,9 +99,17 @@ const compressImage = (file: File, maxWidth = 720, quality = 0.55): Promise<File
 };
 
 export default function Home() {
+  // Écran de connexion : "login" | "cabine" | "dg"
+  const [ecran, setEcran] = useState<"login" | "cabine" | "dg">("login");
+  const [roleLogin, setRoleLogin] = useState<"cabine" | "dg">("cabine");
+  const [loginCode, setLoginCode] = useState("CAB-001");
+  const [loginPin, setLoginPin] = useState("");
+  const [loginError, setLoginError] = useState("");
+
   const [cabineCode, setCabineCode] = useState("CAB-001");
   const [deposits, setDeposits] = useState<Deposit[]>([]);
   const [journal, setJournal] = useState<any[]>([]);
+  const [problemesDetails, setProblemesDetails] = useState<any[]>([]);
   const [tab, setTab] = useState<"accueil" | "depot" | "recherche" | "carnet" | "journal" | "compte" | "notifs">("accueil");
   const [nom, setNom] = useState("");
   const [objets, setObjets] = useState<ObjetForm[]>([newObjet(1)]);
@@ -111,6 +120,11 @@ export default function Home() {
   const [codeActivation, setCodeActivation] = useState("");
   const [loading, setLoading] = useState(false);
   const [statusText, setStatusText] = useState("");
+
+  // États Bureau DG
+  const [dgCabines, setDgCabines] = useState<any[]>([]);
+  const [dgPaiements, setDgPaiements] = useState<any[]>([]);
+  const [dgLoading, setDgLoading] = useState(false);
 
   const [account, setAccount] = useState<any>(null);
   const [joursEssaiRestants, setJoursEssaiRestants] = useState(5);
@@ -133,12 +147,13 @@ export default function Home() {
   const [refTransaction, setRefTransaction] = useState("");
   const [paiementEnvoye, setPaiementEnvoye] = useState(false);
 
-  const checkAccount = async () => {
-    let { data } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", cabineCode).single();
+  const checkAccount = useCallback(async (codeOverride?: string) => {
+    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+    let { data } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", targetCode).single();
     if (!data) {
       const { data: nouveau } = await supabase
         .from("cabine_accounts")
-        .insert({ cabine_code: cabineCode, nom_cabine: "Ma Cabine", unites_restantes: 10, unites_totales: 10 })
+        .insert({ cabine_code: targetCode, nom_cabine: "Ma Cabine", unites_restantes: 10, unites_totales: 10 })
         .select()
         .single();
       data = nouveau;
@@ -152,51 +167,81 @@ export default function Home() {
       setDateFinEssai(fin.toLocaleDateString("fr-FR"));
       setJoursEssaiRestants(Math.max(0, Math.ceil((fin.getTime() - Date.now()) / (1000 * 60 * 60 * 24))));
     }
-  };
+  }, [cabineCode]);
 
-  const load = async () => {
-    // Purge côté serveur : photos > 72h et données simples > 35 jours (1 mois et 5 jours)
-    const { error: cleanupError } = await supabase.rpc("executer_nettoyage_cabine");
-    if (cleanupError) {
-      console.warn("Nettoyage serveur non exécuté :", cleanupError.message);
-    }
-
+  const loadDeposits = useCallback(async (codeOverride?: string) => {
+    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
     const { data } = await supabase
       .from("cabine_deposits")
-      .select("*")
-      .eq("cabine_code", cabineCode)
-      .order("heure_depot", { ascending: false });
-    if (data) setDeposits(data);
+      .select("id, cabine_code, nom_client, jeton, type_objet, prix, statut, photo1, photo2, heure_depot, heure_retrait, groupe_id")
+      .eq("cabine_code", targetCode)
+      .order("heure_depot", { ascending: false })
+      .limit(100);
+    if (data) setDeposits(data as Deposit[]);
+  }, [cabineCode]);
 
+  const loadJournal = useCallback(async (codeOverride?: string) => {
+    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
     const { data: j } = await supabase
       .from("cabine_journal")
       .select("*")
-      .eq("cabine_code", cabineCode)
+      .eq("cabine_code", targetCode)
       .order("heure", { ascending: false })
       .limit(50);
     if (j) setJournal(j);
-  };
+  }, [cabineCode]);
 
-  const loadNotifs = async () => {
+  const loadCarnetDetails = useCallback(async (codeOverride?: string) => {
+    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+    const { data: p } = await supabase
+      .from("cabine_problemes")
+      .select("*")
+      .eq("cabine_code", targetCode)
+      .order("id", { ascending: false })
+      .limit(100);
+    if (p) setProblemesDetails(p);
+  }, [cabineCode]);
+
+  const loadNotifs = useCallback(async (codeOverride?: string) => {
+    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
     const { data } = await supabase
       .from("cabine_notifications")
       .select("*")
-      .eq("cabine_code", cabineCode)
+      .eq("cabine_code", targetCode)
       .order("created_at", { ascending: false })
       .limit(30);
     if (data) setNotifs(data);
-  };
+  }, [cabineCode]);
 
   const envoyerNotif = async (titre: string, message: string, type: string) => {
     await supabase.from("cabine_notifications").insert({ cabine_code: cabineCode, titre, message, type });
     await loadNotifs();
   };
 
+  // Nettoyage serveur déclenché UNE SEULE FOIS au montage de la cabine (jamais à chaque clic)
   useEffect(() => {
-    checkAccount();
-    load();
-    loadNotifs();
-  }, [cabineCode]);
+    if (ecran !== "cabine") return;
+    let actif = true;
+    (async () => {
+      await supabase.rpc("executer_nettoyage_cabine");
+      if (!actif) return;
+      await Promise.all([checkAccount(cabineCode), loadDeposits(cabineCode), loadNotifs(cabineCode)]);
+    })();
+    return () => {
+      actif = false;
+    };
+  }, [ecran, cabineCode, checkAccount, loadDeposits, loadNotifs]);
+
+  // Chargement léger uniquement de l'onglet sélectionné
+  useEffect(() => {
+    if (ecran !== "cabine") return;
+    if (tab === "journal") loadJournal(cabineCode);
+    if (tab === "carnet") {
+      loadDeposits(cabineCode);
+      loadCarnetDetails(cabineCode);
+    }
+    if (tab === "notifs") loadNotifs(cabineCode);
+  }, [tab, ecran, cabineCode, loadJournal, loadDeposits, loadCarnetDetails, loadNotifs]);
 
   useEffect(() => {
     if (!account || notifs.length === 0) return;
@@ -210,6 +255,82 @@ export default function Home() {
       envoyerNotif("📊 50% consommé", `Tu as consommé la moitié de tes unités. Il te reste ${unitesRestantes} unités.`, "info");
     }
   }, [pctConsomme, account]);
+
+  const chargerBureauDG = async () => {
+    setDgLoading(true);
+    try {
+      const [{ data: cData }, { data: pData }] = await Promise.all([
+        supabase.from("cabine_accounts").select("*").order("cabine_code", { ascending: true }),
+        supabase.from("cabine_paiements").select("*").order("created_at", { ascending: false }).limit(50),
+      ]);
+      if (cData) setDgCabines(cData);
+      if (pData) setDgPaiements(pData);
+    } finally {
+      setDgLoading(false);
+    }
+  };
+
+  const handleConnexion = async (e: any) => {
+    e.preventDefault();
+    setLoginError("");
+    if (roleLogin === "dg") {
+      if (loginPin.trim() !== CODE_ACCES_DG) {
+        setLoginError("Code d'accès DG incorrect.");
+        return;
+      }
+      setEcran("dg");
+      await chargerBureauDG();
+      return;
+    }
+
+    const codeClean = loginCode.trim().toUpperCase();
+    if (!codeClean) {
+      setLoginError("Entre le code de la cabine (ex: CAB-001).");
+      return;
+    }
+    setCabineCode(codeClean);
+    setTab("accueil");
+    setEcran("cabine");
+  };
+
+  const dgValiderPaiement = async (p: any) => {
+    const { data: cab } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", p.cabine_code).single();
+    if (!cab) return alert("Cabine introuvable");
+    const ajout = Number(p.pack_unites || 50);
+    await supabase
+      .from("cabine_accounts")
+      .update({
+        unites_restantes: (cab.unites_restantes || 0) + ajout,
+        unites_totales: (cab.unites_totales || 0) + ajout,
+        a_achete: true,
+        statut: "actif",
+      })
+      .eq("cabine_code", p.cabine_code);
+    await supabase.from("cabine_paiements").update({ statut: "valide" }).eq("id", p.id);
+    await supabase.from("cabine_notifications").insert({
+      cabine_code: p.cabine_code,
+      titre: "✅ Paiement validé par le DG",
+      message: `Ton pack de ${ajout} unités (${Number(p.pack_prix || 0).toLocaleString()} FC) a été activé.`,
+      type: "achat",
+    });
+    alert(`✅ +${ajout} unités ajoutées à ${p.cabine_code}`);
+    await chargerBureauDG();
+  };
+
+  const dgToggleSuspension = async (cab: any) => {
+    const prochainStatut = cab.statut === "suspendu" ? "actif" : "suspendu";
+    await supabase.from("cabine_accounts").update({ statut: prochainStatut }).eq("cabine_code", cab.cabine_code);
+    await supabase.from("cabine_notifications").insert({
+      cabine_code: cab.cabine_code,
+      titre: prochainStatut === "suspendu" ? "⛔ Compte suspendu" : "✅ Compte réactivé",
+      message:
+        prochainStatut === "suspendu"
+          ? "Ton compte a été suspendu par le bureau DG."
+          : "Ton compte a été réactivé par le bureau DG.",
+      type: "dg",
+    });
+    await chargerBureauDG();
+  };
 
   const marquerLues = async () => {
     await supabase.from("cabine_notifications").update({ lu: true }).eq("cabine_code", cabineCode).eq("lu", false);
@@ -256,17 +377,17 @@ export default function Home() {
     if (!file) return;
     setStatusText(`Compression photo ${num}...`);
     try {
-      const heavyCompressed = await compressImage(file, 720, 0.55);
-      const preview = URL.createObjectURL(heavyCompressed);
+      const lightCompressed = await compressImage(file, 640, 0.5);
+      const preview = URL.createObjectURL(lightCompressed);
       setObjets(list =>
         list.map(o => {
           if (o.id !== id) return o;
           if (num === 1) {
             if (o.photo1) URL.revokeObjectURL(o.photo1);
-            return { ...o, photo1: preview, f1: heavyCompressed };
+            return { ...o, photo1: preview, f1: lightCompressed };
           } else {
             if (o.photo2) URL.revokeObjectURL(o.photo2);
-            return { ...o, photo2: preview, f2: heavyCompressed };
+            return { ...o, photo2: preview, f2: lightCompressed };
           }
         })
       );
@@ -322,6 +443,7 @@ export default function Home() {
     try {
       const groupeId = `GRP-${Date.now()}`;
       const clientNom = nom.trim();
+      const nouveauxDepots: Deposit[] = [];
 
       for (const o of objets) {
         const jetonClean = o.jeton.trim();
@@ -332,22 +454,29 @@ export default function Home() {
         const url2 = await uploadPhoto(o.f2!, jetonClean, 2);
 
         setStatusText(`Enregistrement dépôt ${jetonClean}...`);
-        const { error: insertDepositError } = await supabase.from("cabine_deposits").insert({
+        const payload = {
           cabine_code: cabineCode,
           nom_client: clientNom,
           jeton: jetonClean,
           type_objet: o.typeObjet,
           prix: Number(o.prix || 0),
-          statut: "en_charge",
+          statut: "en_charge" as const,
           photo1: url1,
           photo2: url2,
           groupe_id: groupeId,
-        });
+          heure_depot: new Date().toISOString(),
+        };
+
+        const { data: insertedDeposit, error: insertDepositError } = await supabase
+          .from("cabine_deposits")
+          .insert(payload)
+          .select()
+          .single();
         if (insertDepositError) {
           throw new Error(`Enregistrement dépôt : ${insertDepositError.message}`);
         }
+        if (insertedDeposit) nouveauxDepots.push(insertedDeposit as Deposit);
 
-        setStatusText("Mise à jour du journal...");
         const { error: insertJournalError } = await supabase.from("cabine_journal").insert({
           cabine_code: cabineCode,
           action: "depot",
@@ -360,7 +489,6 @@ export default function Home() {
         }
       }
 
-      setStatusText("Mise à jour des unités...");
       const nouveauReste = Math.max(0, unitesRestantes - objets.length);
       const { error: updateAccountError } = await supabase
         .from("cabine_accounts")
@@ -382,12 +510,11 @@ export default function Home() {
         if (o.photo2) URL.revokeObjectURL(o.photo2);
       });
 
+      setDeposits(prev => [...nouveauxDepots, ...prev]);
+      setAccount((prev: any) => (prev ? { ...prev, unites_restantes: nouveauReste } : prev));
       setNom("");
       setObjets([newObjet(1)]);
       setTab("accueil");
-      await checkAccount();
-      await load();
-      await loadNotifs();
       alert(`✅ ${objets.length} objet(s) pour ${clientNom} ! Il te reste ${nouveauReste} unités.`);
     } catch (e: any) {
       alert("Erreur : " + (e?.message || "Erreur inconnue"));
@@ -408,8 +535,8 @@ export default function Home() {
       type_objet: d.type_objet,
       nom_client: d.nom_client,
     });
+    setDeposits(prev => prev.map(item => (item.id === d.id ? { ...item, statut: "retire" } : item)));
     setSelected(null);
-    await load();
   };
 
   const handleProbleme = async () => {
@@ -428,10 +555,10 @@ export default function Home() {
       type_objet: selected.type_objet,
       nom_client: selected.nom_client,
     });
+    setDeposits(prev => prev.map(item => (item.id === selected.id ? { ...item, statut: "probleme" } : item)));
     setShowProbleme(false);
     setSelected(null);
     setProb({ nom_complet: "", adresse: "", telephone: "", description: "" });
-    await load();
   };
 
   const demanderPaiement = async () => {
@@ -498,6 +625,129 @@ export default function Home() {
   );
   const lampe = (s: string) => (s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème");
 
+  if (ecran === "login") {
+    return (
+      <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: 16, boxSizing: "border-box" }}>
+        <h1 style={{ fontSize: "clamp(22px, 5vw, 24px)", marginBottom: 4 }}>⚡ Cabine Charge</h1>
+        <p style={{ fontSize: 13, color: "#64748B", marginTop: 0 }}>Connexion rapide et légère</p>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
+          <button
+            type="button"
+            onClick={() => {
+              setRoleLogin("cabine");
+              setLoginError("");
+            }}
+            style={{
+              ...smallBtn,
+              border: roleLogin === "cabine" ? "2px solid #F97316" : "1px solid #E2E8F0",
+              background: roleLogin === "cabine" ? "#FFF7ED" : "#fff",
+              fontWeight: 700,
+            }}
+          >
+            🏪 Gérant Cabine
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRoleLogin("dg");
+              setLoginError("");
+            }}
+            style={{
+              ...smallBtn,
+              border: roleLogin === "dg" ? "2px solid #0F172A" : "1px solid #E2E8F0",
+              background: roleLogin === "dg" ? "#F1F5F9" : "#fff",
+              fontWeight: 700,
+            }}
+          >
+            👔 Bureau DG
+          </button>
+        </div>
+
+        <form onSubmit={handleConnexion} style={card("#fff")}>
+          {roleLogin === "cabine" ? (
+            <>
+              <label>Code de la cabine</label>
+              <input
+                style={input}
+                value={loginCode}
+                onChange={e => setLoginCode(e.target.value)}
+                placeholder="Ex: CAB-001"
+                autoCapitalize="characters"
+              />
+            </>
+          ) : (
+            <>
+              <label>Code d'accès DG</label>
+              <input
+                style={input}
+                type="password"
+                value={loginPin}
+                onChange={e => setLoginPin(e.target.value)}
+                placeholder="Entre le code DG"
+              />
+            </>
+          )}
+
+          {loginError && <p style={{ color: "#DC2626", fontSize: 13, marginTop: 0 }}>{loginError}</p>}
+
+          <button type="submit" style={bigBtn(roleLogin === "dg" ? "#0F172A" : "#16A34A")}>
+            {roleLogin === "dg" ? "Ouvrir le Bureau DG" : "Se connecter à la cabine"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (ecran === "dg") {
+    return (
+      <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: 16, boxSizing: "border-box" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)", margin: 0 }}>👔 Bureau du DG</h1>
+          <button type="button" style={{ ...smallBtn, width: "auto", padding: "8px 12px" }} onClick={() => setEcran("login")}>
+            Déconnexion
+          </button>
+        </div>
+
+        <button type="button" style={{ ...smallBtn, marginTop: 10 }} onClick={chargerBureauDG} disabled={dgLoading}>
+          {dgLoading ? "Chargement..." : "🔄 Actualiser les données DG"}
+        </button>
+
+        <h3>Paiements à vérifier ({dgPaiements.filter(p => p.statut !== "valide").length})</h3>
+        {dgPaiements.map(p => (
+          <div key={p.id} style={card(p.statut === "valide" ? "#F0FDF4" : "#FFFBEB")}>
+            <b>{p.cabine_code}</b> • {p.pack_unites} unités • {Number(p.pack_prix || 0).toLocaleString()} FC
+            <div style={{ fontSize: 12 }}>
+              N° payeur : <b>{p.numero_payeur}</b> • Réf : <b>{p.reference_transaction}</b> • Statut : <b>{p.statut || "en_attente"}</b>
+            </div>
+            {p.statut !== "valide" && (
+              <button type="button" style={{ ...bigBtn("#16A34A"), marginTop: 8, marginBottom: 0 }} onClick={() => dgValiderPaiement(p)}>
+                ✅ Valider et envoyer {p.pack_unites} unités
+              </button>
+            )}
+          </div>
+        ))}
+
+        <h3>Cabines actives ({dgCabines.length})</h3>
+        {dgCabines.map(cab => (
+          <div key={cab.cabine_code} style={card("#fff")}>
+            <b>{cab.cabine_code}</b> • {cab.nom_cabine || "Ma Cabine"}
+            <div style={{ fontSize: 12 }}>
+              Unités : <b>{cab.unites_restantes ?? 0}</b> / {cab.unites_totales ?? 0} • Statut : <b>{cab.statut || "actif"}</b>
+            </div>
+            <button
+              type="button"
+              style={{ ...smallBtn, marginTop: 6, background: cab.statut === "suspendu" ? "#DCFCE7" : "#FEE2E2" }}
+              onClick={() => dgToggleSuspension(cab)}
+            >
+              {cab.statut === "suspendu" ? "✅ Réactiver la cabine" : "⛔ Suspendre la cabine"}
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (estSuspendu) {
     return (
       <div style={{ width: "100%", maxWidth: "min(480px, 100%)", margin: "0 auto", padding: 16, textAlign: "center", boxSizing: "border-box" }}>
@@ -518,6 +768,9 @@ export default function Home() {
         </div>
         <button style={{ ...smallBtn, marginTop: 12 }} onClick={() => checkAccount()}>
           🔄 Vérifier si le DG m'a réactivé
+        </button>
+        <button style={{ ...smallBtn, marginTop: 8 }} onClick={() => setEcran("login")}>
+          Changer de compte
         </button>
       </div>
     );
@@ -582,80 +835,94 @@ export default function Home() {
     <div style={WRAP}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <h1 style={{ fontSize: "clamp(20px, 5vw, 22px)", margin: 0 }}>⚡ Cabine Charge</h1>
-        <button
-          onClick={() => {
-            setTab("notifs");
-            marquerLues();
-          }}
-          style={{ border: "none", background: "#fff", fontSize: 22, cursor: "pointer", position: "relative" }}
-        >
-          🔔
-          {nbNonLues > 0 && (
-            <span style={{ position: "absolute", top: -4, right: -4, background: "#DC2626", color: "#fff", fontSize: 10, padding: "2px 5px", borderRadius: 99 }}>
-              {nbNonLues}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {pctConsomme >= 90 && (
-        <div style={{ background: "#FEE2E2", border: "2px solid #DC2626", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          🔴 <b>Tu as consommé {pctConsomme}% de tes unités !</b>
-          <br />
-          Il ne te reste que {unitesRestantes} unités. Achète un pack vite pour ne pas être bloqué.
-          <button style={{ ...smallBtn, marginTop: 6, background: "#DC2626", color: "#fff", border: "none" }} onClick={() => setTab("compte")}>
-            Acheter un pack →
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => setTab("compte")}
+            style={{ border: "1px solid #E2E8F0", background: "#fff", borderRadius: 8, padding: "4px 8px", fontSize: 11, cursor: "pointer" }}
+          >
+            {cabineCode}
+          </button>
+          <button
+            onClick={() => {
+              setTab("notifs");
+              marquerLues();
+            }}
+            style={{ border: "none", background: "#fff", fontSize: 22, cursor: "pointer", position: "relative" }}
+          >
+            🔔
+            {nbNonLues > 0 && (
+              <span style={{ position: "absolute", top: -4, right: -4, background: "#DC2626", color: "#fff", fontSize: 10, padding: "2px 5px", borderRadius: 99 }}>
+                {nbNonLues}
+              </span>
+            )}
           </button>
         </div>
-      )}
-      {pctConsomme >= 80 && pctConsomme < 90 && (
-        <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          ⚠️ Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
-        </div>
-      )}
-      {pctConsomme >= 50 && pctConsomme < 80 && (
-        <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          📊 Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
-        </div>
-      )}
-
-      {!account?.a_achete ? (
-        <div style={{ background: joursEssaiRestants <= 1 ? "#FEE2E2" : "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          🎁 <b>Essai gratuit : {joursEssaiRestants} jour(s) restant(s) sur 5</b> - Fin le {dateFinEssai}
-          <br />
-          🪙 {unitesRestantes} unités gratuites restantes sur {unitesTotales}
-          <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
-            <div style={{ width: `${(joursEssaiRestants / 5) * 100}%`, height: "100%", background: joursEssaiRestants <= 1 ? "#DC2626" : "#16A34A" }} />
-          </div>
-        </div>
-      ) : (
-        <div style={{ background: "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
-          ✅ <b>{unitesRestantes} unités restantes</b> sur {unitesTotales} - {pctConsomme}% consommé
-          <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
-            <div style={{ width: `${100 - pctConsomme}%`, height: "100%", background: pctConsomme >= 90 ? "#DC2626" : "#16A34A" }} />
-          </div>
-        </div>
-      )}
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
-        <div style={card("#FFF7ED")}>
-          <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{enCharge}</b>
-          <div>En charge</div>
-        </div>
-        <div style={card("#F0FDF4")}>
-          <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{retires}</b>
-          <div>Retirés</div>
-        </div>
-        <div style={card("#FEF2F2")}>
-          <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{problemes}</b>
-          <div>Problèmes</div>
-        </div>
       </div>
 
-      <div style={{ ...card("#fff"), marginTop: 8, display: "flex", justifyContent: "space-between" }}>
-        <span>💰 Argent du jour</span>
-        <b>{argentJour.toLocaleString()} FC</b>
-      </div>
+      {/* Mode léger pendant l'enregistrement du client et de ses objets */}
+      {tab !== "depot" && (
+        <>
+          {pctConsomme >= 90 && (
+            <div style={{ background: "#FEE2E2", border: "2px solid #DC2626", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+              🔴 <b>Tu as consommé {pctConsomme}% de tes unités !</b>
+              <br />
+              Il ne te reste que {unitesRestantes} unités. Achète un pack vite pour ne pas être bloqué.
+              <button style={{ ...smallBtn, marginTop: 6, background: "#DC2626", color: "#fff", border: "none" }} onClick={() => setTab("compte")}>
+                Acheter un pack →
+              </button>
+            </div>
+          )}
+          {pctConsomme >= 80 && pctConsomme < 90 && (
+            <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+              ⚠️ Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
+            </div>
+          )}
+          {pctConsomme >= 50 && pctConsomme < 80 && (
+            <div style={{ background: "#FEF3C7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+              📊 Tu as consommé {pctConsomme}% de tes unités. Il te reste {unitesRestantes} unités.
+            </div>
+          )}
+
+          {!account?.a_achete ? (
+            <div style={{ background: joursEssaiRestants <= 1 ? "#FEE2E2" : "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+              🎁 <b>Essai gratuit : {joursEssaiRestants} jour(s) restant(s) sur 5</b> - Fin le {dateFinEssai}
+              <br />
+              🪙 {unitesRestantes} unités gratuites restantes sur {unitesTotales}
+              <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
+                <div style={{ width: `${(joursEssaiRestants / 5) * 100}%`, height: "100%", background: joursEssaiRestants <= 1 ? "#DC2626" : "#16A34A" }} />
+              </div>
+            </div>
+          ) : (
+            <div style={{ background: "#DCFCE7", padding: 10, borderRadius: 10, marginTop: 10, fontSize: 13 }}>
+              ✅ <b>{unitesRestantes} unités restantes</b> sur {unitesTotales} - {pctConsomme}% consommé
+              <div style={{ background: "#fff", height: 6, borderRadius: 99, marginTop: 6, overflow: "hidden" }}>
+                <div style={{ width: `${100 - pctConsomme}%`, height: "100%", background: pctConsomme >= 90 ? "#DC2626" : "#16A34A" }} />
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "clamp(6px, 2vw, 8px)", marginTop: 12 }}>
+            <div style={card("#FFF7ED")}>
+              <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{enCharge}</b>
+              <div>En charge</div>
+            </div>
+            <div style={card("#F0FDF4")}>
+              <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{retires}</b>
+              <div>Retirés</div>
+            </div>
+            <div style={card("#FEF2F2")}>
+              <b style={{ fontSize: "clamp(18px, 5vw, 20px)" }}>{problemes}</b>
+              <div>Problèmes</div>
+            </div>
+          </div>
+
+          <div style={{ ...card("#fff"), marginTop: 8, display: "flex", justifyContent: "space-between" }}>
+            <span>💰 Argent du jour</span>
+            <b>{argentJour.toLocaleString()} FC</b>
+          </div>
+        </>
+      )}
 
       {tab === "notifs" && (
         <div>
@@ -670,10 +937,6 @@ export default function Home() {
               <b>{n.titre}</b> • <span style={{ fontSize: 11 }}>{new Date(n.created_at).toLocaleString("fr-FR")}</span>
               <br />
               <span style={{ fontSize: 13 }}>{n.message}</span>
-              <br />
-              <span style={{ fontSize: 11, color: "#64748B" }}>
-                {n.type === "dg" ? "📩 Message du bureau DG" : n.type === "achat" ? "🛒 Achat" : n.type === "alerte" ? "⚠️ Alerte unités" : "ℹ️ Info"}
-              </span>
             </div>
           ))}
         </div>
@@ -704,7 +967,7 @@ export default function Home() {
               <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
                 <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
                 <div>{lampe(d.statut)} • {(d.prix || 0).toLocaleString()} FC</div>
-                {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
+                {d.photo1 && <img src={d.photo1} alt="" loading="lazy" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
               </div>
             ))}
         </div>
@@ -712,11 +975,11 @@ export default function Home() {
 
       {tab === "depot" && (
         <div>
-          <h2>Nouveau dépôt - Multi-objets</h2>
+          <h2>Nouveau dépôt (mode léger)</h2>
           <label>Nom du client *</label>
           <input style={input} value={nom} onChange={e => setNom(e.target.value)} placeholder="Ex: Jean" />
           <p style={{ fontSize: 13 }}>
-            📦 {objets.length} objet(s) = {objets.length} unité(s) • Reste {unitesRestantes} unités • Essai : {joursEssaiRestants}j restants
+            📦 {objets.length} objet(s) = {objets.length} unité(s) • Reste {unitesRestantes} unités
           </p>
           {statusText && (
             <div style={{ background: "#EFF6FF", color: "#1E3A8A", padding: 10, borderRadius: 10, marginBottom: 10, fontSize: 13, fontWeight: 600 }}>
@@ -740,6 +1003,7 @@ export default function Home() {
                 {TYPES.map(t => (
                   <button
                     key={t}
+                    type="button"
                     onClick={() => updateObjet(o.id, { typeObjet: t })}
                     style={{
                       padding: "8px 12px",
@@ -768,10 +1032,10 @@ export default function Home() {
               </div>
             </div>
           ))}
-          <button style={{ ...smallBtn, border: "2px dashed #F97316", background: "#FFF7ED", fontWeight: 700 }} onClick={ajouterObjet} disabled={loading}>
+          <button type="button" style={{ ...smallBtn, border: "2px dashed #F97316", background: "#FFF7ED", fontWeight: 700 }} onClick={ajouterObjet} disabled={loading}>
             + Ajouter un autre objet pour ce même client
           </button>
-          <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>
+          <button type="button" style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>
             {loading ? statusText || "Upload..." : `✅ ENREGISTRER ${objets.length} OBJET(S)`}
           </button>
         </div>
@@ -805,7 +1069,7 @@ export default function Home() {
             <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
               <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
               <div>{lampe(d.statut)} • {(d.prix || 0).toLocaleString()} FC</div>
-              {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
+              {d.photo1 && <img src={d.photo1} alt="" loading="lazy" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
             </div>
           ))}
           {search && filtered.length === 0 && <p>Aucun objet trouvé.</p>}
@@ -814,15 +1078,26 @@ export default function Home() {
 
       {tab === "carnet" && (
         <div>
-          <h2>📕 Carnet de problème</h2>
+          <h2>📕 Carnet de problème (conservé à long terme)</h2>
           {deposits
             .filter(d => d.statut === "probleme")
-            .map(d => (
-              <div key={d.id} style={card("#FEF2F2")}>
-                <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
-                <div>🔴 Problème</div>
-              </div>
-            ))}
+            .map(d => {
+              const fiche = problemesDetails.find(p => p.deposit_id === d.id || p.jeton === d.jeton);
+              return (
+                <div key={d.id} style={card("#FEF2F2")}>
+                  <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
+                  <div>🔴 Problème • {new Date(d.heure_depot).toLocaleDateString("fr-FR")}</div>
+                  {fiche && (
+                    <div style={{ fontSize: 12, marginTop: 4 }}>
+                      {fiche.nom_complet && <div>Client : {fiche.nom_complet}</div>}
+                      {fiche.telephone && <div>Tél : {fiche.telephone}</div>}
+                      {fiche.adresse && <div>Adresse : {fiche.adresse}</div>}
+                      {fiche.description && <div>Note : {fiche.description}</div>}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           {problemes === 0 && <p>Aucun problème.</p>}
         </div>
       )}
@@ -843,8 +1118,7 @@ export default function Home() {
           <h2>Mon compte</h2>
           <div style={card("#FFFBEB")}>
             <b>👤 Mon profil - Ma cabine</b>
-            <p style={{ fontSize: 12, color: "#64748B", margin: "4px 0" }}>C'est toi, le gérant, qui gères ton nom de cabine. Le DG ne peut pas le changer.</p>
-            <div style={{ fontSize: 13 }}>
+            <div style={{ fontSize: 13, marginTop: 4 }}>
               Code : <b>{cabineCode}</b>
             </div>
             {!editNomCabine ? (
@@ -882,6 +1156,9 @@ export default function Home() {
               <br />
               Statut : <b>{estSuspendu ? "Suspendu ⛔" : estBloque ? "Bloqué ⏰" : "Actif ✅"}</b>
             </div>
+            <button type="button" style={{ ...smallBtn, marginTop: 10 }} onClick={() => setEcran("login")}>
+              🔓 Se déconnecter / Changer de cabine
+            </button>
           </div>
 
           <h3>Acheter des unités</h3>
@@ -912,7 +1189,6 @@ export default function Home() {
                 <div style={{ fontSize: 28, fontWeight: 800, letterSpacing: 1 }}>{NUMERO_DG}</div>
                 <div style={{ fontSize: 12 }}>M-Pesa / Orange Money / Airtel Money</div>
               </div>
-              <p style={{ fontSize: 13 }}>Après le paiement, tu vas recevoir un SMS avec un code. Copie ce code ici.</p>
               <label>Ton numéro qui a payé *</label>
               <input style={input} value={numeroPayeur} onChange={e => setNumeroPayeur(e.target.value)} placeholder="Ex: 0812345678" inputMode="tel" />
               <label>Code de transaction reçu par SMS *</label>
@@ -920,7 +1196,6 @@ export default function Home() {
               <button style={bigBtn("#16A34A")} onClick={demanderPaiement}>
                 ✅ J'AI PAYÉ, VÉRIFIER MON PAIEMENT
               </button>
-              <p style={{ fontSize: 12, textAlign: "center" }}>Le DG vérifie en quelques minutes. Tu reçois tes unités dès qu'il approuve.</p>
             </div>
           )}
 
