@@ -11,7 +11,7 @@ const PACKS = [
   { unites: 300, prix: 30000 },
 ];
 const NUMERO_DG = "0825888889";
-const BUCKET_NAME = "cabine-charge-photos";
+const BUCKET_NAME = "cabine-charge-photos";[span_0](start_span)[span_0](end_span)
 
 type ObjetForm = {
   id: number;
@@ -44,6 +44,59 @@ const WRAP: any = {
   boxSizing: "border-box",
 };
 
+// Compression lourde côté client (max 720px, qualité 0.55) pour économiser l'espace Storage et la RAM mobile
+const compressImage = (file: File, maxWidth = 720, quality = 0.55): Promise<File> => {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const tempUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(tempUrl);
+      let { width, height } = img;
+
+      if (width > maxWidth) {
+        height = Math.round((height * maxWidth) / width);
+        width = maxWidth;
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        blob => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          const baseName = file.name.replace(/\.[^/.]+$/, "") || "photo";
+          const compressedFile = new File([blob], `${baseName}.jpg`, {
+            type: "image/jpeg",
+            lastModified: Date.now(),
+          });
+          resolve(compressedFile.size < file.size ? compressedFile : file);
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(tempUrl);
+      reject(new Error("Impossible de lire la photo sélectionnée."));
+    };
+
+    img.src = tempUrl;
+  });
+};
+
 export default function Home() {
   const [cabineCode, setCabineCode] = useState("CAB-001");
   const [deposits, setDeposits] = useState<Deposit[]>([]);
@@ -57,6 +110,7 @@ export default function Home() {
   const [prob, setProb] = useState({ nom_complet: "", adresse: "", telephone: "", description: "" });
   const [codeActivation, setCodeActivation] = useState("");
   const [loading, setLoading] = useState(false);
+  const [statusText, setStatusText] = useState("");
 
   const [account, setAccount] = useState<any>(null);
   const [joursEssaiRestants, setJoursEssaiRestants] = useState(5);
@@ -101,6 +155,12 @@ export default function Home() {
   };
 
   const load = async () => {
+    // Purge côté serveur : photos > 72h et données simples > 35 jours (1 mois et 5 jours)
+    const { error: cleanupError } = await supabase.rpc("executer_nettoyage_cabine");
+    if (cleanupError) {
+      console.warn("Nettoyage serveur non exécuté :", cleanupError.message);
+    }
+
     const { data } = await supabase
       .from("cabine_deposits")
       .select("*")
@@ -182,28 +242,51 @@ export default function Home() {
   };
 
   const retirerObjet = (id: number) => {
-    if (objets.length > 1) setObjets(list => list.filter(o => o.id !== id));
+    if (objets.length <= 1) return;
+    setObjets(list => {
+      const target = list.find(o => o.id === id);
+      if (target?.photo1) URL.revokeObjectURL(target.photo1);
+      if (target?.photo2) URL.revokeObjectURL(target.photo2);
+      return list.filter(o => o.id !== id);
+    });
   };
 
-  const handlePhoto = (id: number, e: any, num: 1 | 2) => {
-    const file = e.target.files?.[0];
+  const handlePhoto = async (id: number, e: any, num: 1 | 2) => {
+    const file: File | undefined = e.target.files?.[0];
     if (!file) return;
-    const preview = URL.createObjectURL(file);
-    if (num === 1) updateObjet(id, { photo1: preview, f1: file });
-    else updateObjet(id, { photo2: preview, f2: file });
+    setStatusText(`Compression photo ${num}...`);
+    try {
+      const heavyCompressed = await compressImage(file, 720, 0.55);
+      const preview = URL.createObjectURL(heavyCompressed);
+      setObjets(list =>
+        list.map(o => {
+          if (o.id !== id) return o;
+          if (num === 1) {
+            if (o.photo1) URL.revokeObjectURL(o.photo1);
+            return { ...o, photo1: preview, f1: heavyCompressed };
+          } else {
+            if (o.photo2) URL.revokeObjectURL(o.photo2);
+            return { ...o, photo2: preview, f2: heavyCompressed };
+          }
+        })
+      );
+      e.target.value = "";
+    } catch (err: any) {
+      alert(err?.message || "Erreur lors de la compression de la photo.");
+    } finally {
+      setStatusText("");
+    }
   };
 
   const uploadPhoto = async (file: File, jetonValue: string, num: number) => {
-    const rawExt = file.name.includes(".") ? file.name.split(".").pop() : "jpg";
-    const ext = (rawExt || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
     const cleanCabine = cabineCode.replace(/[^a-zA-Z0-9_-]/g, "");
     const cleanJeton = jetonValue.trim().replace(/[^a-zA-Z0-9_-]/g, "");
-    const fileName = `${cleanCabine}_${cleanJeton}_${num}_${Date.now()}.${ext}`;
+    const fileName = `${cleanCabine}_${cleanJeton}_${num}_${Date.now()}.jpg`;
 
     const { error: uploadError } = await supabase.storage
       .from(BUCKET_NAME)
       .upload(fileName, file, {
-        contentType: file.type || `image/${ext === "jpg" ? "jpeg" : ext}`,
+        contentType: "image/jpeg",
         upsert: true,
       });
 
@@ -220,6 +303,7 @@ export default function Home() {
   };
 
   const handleDepot = async () => {
+    if (loading) return;
     if (estSuspendu) return alert("⛔ Compte suspendu par le DG. Contacte le DG pour réactiver.");
     if (estBloque) return alert("⏰ Essai de 5 jours terminé ou plus d'unités. Achète un pack.");
     if (!nom.trim()) return alert("Nom du client obligatoire");
@@ -241,9 +325,13 @@ export default function Home() {
 
       for (const o of objets) {
         const jetonClean = o.jeton.trim();
+        setStatusText(`Upload photo 1 (Jeton ${jetonClean})...`);
         const url1 = await uploadPhoto(o.f1!, jetonClean, 1);
+
+        setStatusText(`Upload photo 2 (Jeton ${jetonClean})...`);
         const url2 = await uploadPhoto(o.f2!, jetonClean, 2);
 
+        setStatusText(`Enregistrement dépôt ${jetonClean}...`);
         const { error: insertDepositError } = await supabase.from("cabine_deposits").insert({
           cabine_code: cabineCode,
           nom_client: clientNom,
@@ -259,6 +347,7 @@ export default function Home() {
           throw new Error(`Enregistrement dépôt : ${insertDepositError.message}`);
         }
 
+        setStatusText("Mise à jour du journal...");
         const { error: insertJournalError } = await supabase.from("cabine_journal").insert({
           cabine_code: cabineCode,
           action: "depot",
@@ -271,6 +360,7 @@ export default function Home() {
         }
       }
 
+      setStatusText("Mise à jour des unités...");
       const nouveauReste = Math.max(0, unitesRestantes - objets.length);
       const { error: updateAccountError } = await supabase
         .from("cabine_accounts")
@@ -287,6 +377,11 @@ export default function Home() {
         await envoyerNotif("📊 50% consommé", `Tu as consommé la moitié de tes unités. Il te reste ${nouveauReste} unités.`, "info");
       }
 
+      objets.forEach(o => {
+        if (o.photo1) URL.revokeObjectURL(o.photo1);
+        if (o.photo2) URL.revokeObjectURL(o.photo2);
+      });
+
       setNom("");
       setObjets([newObjet(1)]);
       setTab("accueil");
@@ -298,6 +393,7 @@ export default function Home() {
       alert("Erreur : " + (e?.message || "Erreur inconnue"));
     } finally {
       setLoading(false);
+      setStatusText("");
     }
   };
 
@@ -396,7 +492,10 @@ export default function Home() {
     await loadNotifs();
   };
 
-  const filtered = deposits.filter(d => search === "" || d.jeton.includes(search));
+  const q = search.trim().toLowerCase();
+  const filtered = deposits.filter(
+    d => q === "" || d.jeton.toLowerCase().includes(q) || d.nom_client.toLowerCase().includes(q)
+  );
   const lampe = (s: string) => (s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème");
 
   if (estSuspendu) {
@@ -604,7 +703,7 @@ export default function Home() {
             .map(d => (
               <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
                 <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
-                <div>{lampe(d.statut)}</div>
+                <div>{lampe(d.statut)} • {(d.prix || 0).toLocaleString()} FC</div>
                 {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
               </div>
             ))}
@@ -619,6 +718,11 @@ export default function Home() {
           <p style={{ fontSize: 13 }}>
             📦 {objets.length} objet(s) = {objets.length} unité(s) • Reste {unitesRestantes} unités • Essai : {joursEssaiRestants}j restants
           </p>
+          {statusText && (
+            <div style={{ background: "#EFF6FF", color: "#1E3A8A", padding: 10, borderRadius: 10, marginBottom: 10, fontSize: 13, fontWeight: 600 }}>
+              ⏳ {statusText}
+            </div>
+          )}
           {objets.map((o, idx) => (
             <div key={o.id} style={{ border: "2px solid #F97316", borderRadius: 12, padding: 12, marginBottom: 12, background: "#FFFBEB" }}>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -652,36 +756,35 @@ export default function Home() {
               <input style={input} value={o.prix} onChange={e => updateObjet(o.id, { prix: e.target.value })} placeholder="Ex: 1000" inputMode="numeric" />
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
                 <label style={card("#fff")}>
-                  📸 Photo 1 *
+                  📸 Photo 1 * {o.f1 ? `(${Math.max(1, Math.round(o.f1.size / 1024))} Ko)` : ""}
                   <input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(o.id, e, 1)} style={{ width: "100%" }} />
                   {o.photo1 && <img src={o.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
                 </label>
                 <label style={card("#fff")}>
-                  📸 Photo 2 *
+                  📸 Photo 2 * {o.f2 ? `(${Math.max(1, Math.round(o.f2.size / 1024))} Ko)` : ""}
                   <input type="file" accept="image/*" capture="environment" onChange={e => handlePhoto(o.id, e, 2)} style={{ width: "100%" }} />
                   {o.photo2 && <img src={o.photo2} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
                 </label>
               </div>
             </div>
           ))}
-          <button style={{ ...smallBtn, border: "2px dashed #F97316", background: "#FFF7ED", fontWeight: 700 }} onClick={ajouterObjet}>
+          <button style={{ ...smallBtn, border: "2px dashed #F97316", background: "#FFF7ED", fontWeight: 700 }} onClick={ajouterObjet} disabled={loading}>
             + Ajouter un autre objet pour ce même client
           </button>
           <button style={bigBtn("#16A34A")} onClick={handleDepot} disabled={loading}>
-            {loading ? "Upload..." : `✅ ENREGISTRER ${objets.length} OBJET(S)`}
+            {loading ? statusText || "Upload..." : `✅ ENREGISTRER ${objets.length} OBJET(S)`}
           </button>
         </div>
       )}
 
       {tab === "recherche" && (
         <div>
-          <h2>Rechercher par jeton</h2>
+          <h2>Rechercher par jeton ou client</h2>
           <input
-            style={{ ...input, fontSize: "clamp(18px, 6vw, 22px)", textAlign: "center" }}
+            style={{ ...input, fontSize: "clamp(16px, 5vw, 20px)", textAlign: "center" }}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Tape N° Jeton"
-            inputMode="numeric"
+            placeholder="Tape N° Jeton ou nom"
           />
           <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "clamp(6px, 2vw, 8px)" }}>
             {["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "⌫"].map(n => (
@@ -701,11 +804,11 @@ export default function Home() {
           {filtered.map(d => (
             <div key={d.id} onClick={() => setSelected(d)} style={card("#fff")}>
               <b>Jeton N°{d.jeton}</b> • {d.type_objet} • {d.nom_client}
-              <div>{lampe(d.statut)}</div>
+              <div>{lampe(d.statut)} • {(d.prix || 0).toLocaleString()} FC</div>
               {d.photo1 && <img src={d.photo1} alt="" style={{ width: "100%", borderRadius: 8, marginTop: 6, aspectRatio: "4/3", objectFit: "cover" }} />}
             </div>
           ))}
-          {search && filtered.length === 0 && <p>Aucun objet avec ce jeton.</p>}
+          {search && filtered.length === 0 && <p>Aucun objet trouvé.</p>}
         </div>
       )}
 
@@ -845,7 +948,7 @@ export default function Home() {
             <p>
               {selected.type_objet} • {selected.nom_client}
               <br />
-              {lampe(selected.statut)}
+              {lampe(selected.statut)} • {(selected.prix || 0).toLocaleString()} FC
               <br />
               Dépôt : {new Date(selected.heure_depot).toLocaleString("fr-FR")}
             </p>
