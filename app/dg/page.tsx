@@ -149,6 +149,20 @@ export default function DG() {
     }
   };
 
+  const genererCodeCabineUnique = async (): Promise<string> => {
+    for (let i = 0; i < 6; i++) {
+      const suffixe = Math.random().toString(36).substring(2, 6).toUpperCase();
+      const candidat = `CAB-${suffixe}`;
+      const { data: existant } = await supabase
+        .from("cabine_accounts")
+        .select("cabine_code")
+        .eq("cabine_code", candidat)
+        .maybeSingle();
+      if (!existant) return candidat;
+    }
+    return `CAB-${Date.now().toString().slice(-5)}`;
+  };
+
   const creerBoutiquePourCabine = async (e: any) => {
     e.preventDefault();
     if (busyAction) return;
@@ -164,7 +178,7 @@ export default function DG() {
 
     setBusyAction(true);
     try {
-      const codeCabine = `CAB-${Math.floor(1000 + Math.random() * 9000)}`;
+      const codeCabine = await genererCodeCabineUnique();
       const trialEnd = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
 
       const { error } = await supabase.from("cabine_accounts").insert({
