@@ -12,6 +12,30 @@ const PACKS_DEFAUT = [
 ];
 const NUMERO_DG = "0825888889";
 const BUCKET_NAME = "cabine-charge-photos";
+const SESSION_KEY = "cabine_charge_active_code";
+
+const safeGetSessionCode = (): string => {
+  try {
+    return (window.sessionStorage.getItem(SESSION_KEY) || window.localStorage.getItem(SESSION_KEY) || "").trim().toUpperCase();
+  } catch {
+    return "";
+  }
+};
+
+const safeSetSessionCode = (code: string) => {
+  try {
+    const clean = code.trim().toUpperCase();
+    if (clean) {
+      window.sessionStorage.setItem(SESSION_KEY, clean);
+      window.localStorage.setItem(SESSION_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(SESSION_KEY);
+      window.localStorage.removeItem(SESSION_KEY);
+    }
+  } catch {
+    // Ignore si le stockage du navigateur est plein ou bloqué
+  }
+};
 
 type ObjetForm = {
   id: number;
@@ -148,65 +172,89 @@ export default function Home() {
   const [capturePreview, setCapturePreview] = useState("");
   const [paiementEnvoye, setPaiementEnvoye] = useState(false);
 
-  const checkAccount = useCallback(async (codeOverride?: string) => {
-    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
-    if (!targetCode) return;
-    const { data } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", targetCode).single();
-    if (data) {
-      setAccount(data);
-      setNomCabine(data.nom_cabine || "Ma Cabine");
-      const baseDate = data.trial_end
-        ? new Date(data.trial_end)
-        : new Date(new Date(data.date_ouverture || data.created_at || Date.now()).getTime() + 5 * 24 * 60 * 60 * 1000);
-      setDateFinEssai(baseDate.toLocaleDateString("fr-FR"));
-      setJoursEssaiRestants(Math.max(0, Math.ceil((baseDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24))));
+  // Restauration de session au montage si un code cabine actif existe
+  useEffect(() => {
+    const savedCode = safeGetSessionCode();
+    if (savedCode) {
+      setCabineCode(savedCode);
+      setEcran("cabine");
     }
-  }, [cabineCode]);
+  }, []);
 
-  const loadDeposits = useCallback(async (codeOverride?: string) => {
-    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
-    if (!targetCode) return;
-    const { data } = await supabase
-      .from("cabine_deposits")
-      .select("id, cabine_code, nom_client, jeton, type_objet, prix, statut, photo1, photo2, heure_depot, heure_retrait, groupe_id")
-      .eq("cabine_code", targetCode)
-      .order("heure_depot", { ascending: false })
-      .limit(100);
-    if (data) setDeposits(data as Deposit[]);
-  }, [cabineCode]);
+  const checkAccount = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+      if (!targetCode) return;
+      const { data } = await supabase.from("cabine_accounts").select("*").eq("cabine_code", targetCode).single();
+      if (data) {
+        setAccount(data);
+        setNomCabine(data.nom_cabine || "Ma Cabine");
+        const baseDate = data.trial_end
+          ? new Date(data.trial_end)
+          : new Date(new Date(data.date_ouverture || data.created_at || Date.now()).getTime() + 5 * 24 * 60 * 60 * 1000);
+        setDateFinEssai(baseDate.toLocaleDateString("fr-FR"));
+        setJoursEssaiRestants(Math.max(0, Math.ceil((baseDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24))));
+      }
+    },
+    [cabineCode]
+  );
 
-  const loadJournal = useCallback(async (codeOverride?: string) => {
-    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
-    const { data: j } = await supabase
-      .from("cabine_journal")
-      .select("*")
-      .eq("cabine_code", targetCode)
-      .order("heure", { ascending: false })
-      .limit(50);
-    if (j) setJournal(j);
-  }, [cabineCode]);
+  const loadDeposits = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+      if (!targetCode) return;
+      const { data } = await supabase
+        .from("cabine_deposits")
+        .select("id, cabine_code, nom_client, jeton, type_objet, prix, statut, photo1, photo2, heure_depot, heure_retrait, groupe_id")
+        .eq("cabine_code", targetCode)
+        .order("heure_depot", { ascending: false })
+        .limit(100);
+      if (data) setDeposits(data as Deposit[]);
+    },
+    [cabineCode]
+  );
 
-  const loadCarnetDetails = useCallback(async (codeOverride?: string) => {
-    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
-    const { data: p } = await supabase
-      .from("cabine_problemes")
-      .select("*")
-      .eq("cabine_code", targetCode)
-      .order("id", { ascending: false })
-      .limit(100);
-    if (p) setProblemesDetails(p);
-  }, [cabineCode]);
+  const loadJournal = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+      const { data: j } = await supabase
+        .from("cabine_journal")
+        .select("*")
+        .eq("cabine_code", targetCode)
+        .order("heure", { ascending: false })
+        .limit(50);
+      if (j) setJournal(j);
+    },
+    [cabineCode]
+  );
 
-  const loadNotifs = useCallback(async (codeOverride?: string) => {
-    const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
-    const { data } = await supabase
-      .from("cabine_notifications")
-      .select("*")
-      .eq("cabine_code", targetCode)
-      .order("created_at", { ascending: false })
-      .limit(30);
-    if (data) setNotifs(data);
-  }, [cabineCode]);
+  const loadCarnetDetails = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+      const { data: p } = await supabase
+        .from("cabine_problemes")
+        .select("*")
+        .eq("cabine_code", targetCode)
+        .order("id", { ascending: false })
+        .limit(100);
+      if (p) setProblemesDetails(p);
+    },
+    [cabineCode]
+  );
+
+  const loadNotifs = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = (codeOverride || cabineCode).trim().toUpperCase();
+      const { data } = await supabase
+        .from("cabine_notifications")
+        .select("*")
+        .eq("cabine_code", targetCode)
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (data) setNotifs(data);
+    },
+    [cabineCode]
+  );
 
   const envoyerNotif = async (titre: string, message: string, type: string) => {
     await supabase.from("cabine_notifications").insert({ cabine_code: cabineCode, titre, message, type });
@@ -250,6 +298,13 @@ export default function Home() {
       if (!existant) return candidat;
     }
     return `CAB-${Date.now().toString().slice(-5)}`;
+  };
+
+  const seDeconnecter = () => {
+    safeSetSessionCode("");
+    setCabineCode("");
+    setAccount(null);
+    setEcran("login");
   };
 
   // --- CRÉATION DE CABINE PAR LE GÉRANT ---
@@ -311,6 +366,7 @@ export default function Home() {
         return;
       }
 
+      safeSetSessionCode(nouveauCode);
       setCabineCode(nouveauCode);
       setTab("accueil");
       setEcran("cabine");
@@ -349,6 +405,7 @@ export default function Home() {
         return;
       }
 
+      safeSetSessionCode(data.cabine_code);
       setCabineCode(data.cabine_code);
       setTab("accueil");
       setEcran("cabine");
@@ -494,7 +551,9 @@ export default function Home() {
       contentType: "image/jpeg",
       upsert: true,
     });
-    if (uploadError) throw new Error(uploadError.message);
+    if (uploadError) {
+      throw new Error(`Storage (${BUCKET_NAME}) : ${uploadError.message}`);
+    }
     const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(fileName);
     return data.publicUrl;
   };
@@ -556,7 +615,11 @@ export default function Home() {
       }
 
       const nouveauReste = Math.max(0, unitesRestantes - objets.length);
-      await supabase.from("cabine_accounts").update({ unites_restantes: nouveauReste }).eq("cabine_code", cabineCode);
+      const { error: updateUnitsError } = await supabase
+        .from("cabine_accounts")
+        .update({ unites_restantes: nouveauReste })
+        .eq("cabine_code", cabineCode);
+      if (updateUnitsError) throw new Error(updateUnitsError.message);
 
       objets.forEach(o => {
         if (o.photo1) URL.revokeObjectURL(o.photo1);
@@ -614,7 +677,6 @@ export default function Home() {
     setProb({ nom_complet: "", adresse: "", telephone: "", description: "" });
   };
 
-  // --- DEMANDE D'ABONNEMENT AVEC CAPTURE D'ÉCRAN DU DÉPÔT ---
   const demanderPaiement = async () => {
     if (loading) return;
     if (!packChoisi) return alert("Choisis d'abord un pack");
@@ -695,7 +757,6 @@ export default function Home() {
   );
   const lampe = (s: string) => (s === "en_charge" ? "🟠 En charge" : s === "retire" ? "🟢 Retiré" : "🔴 Problème");
 
-  // --- ÉCRAN DE CONNEXION ---
   if (ecran === "login") {
     return (
       <div style={{ width: "100%", maxWidth: "min(440px, 100%)", margin: "24px auto", padding: 16, boxSizing: "border-box" }}>
@@ -750,7 +811,6 @@ export default function Home() {
     );
   }
 
-  // --- ÉCRAN DE CRÉATION DE CABINE ---
   if (ecran === "register") {
     return (
       <div style={{ width: "100%", maxWidth: "min(440px, 100%)", margin: "20px auto", padding: 16, boxSizing: "border-box" }}>
@@ -793,7 +853,6 @@ export default function Home() {
     );
   }
 
-  // --- ÉCRAN DE RÉCUPÉRATION MOT DE PASSE ---
   if (ecran === "recover") {
     return (
       <div style={{ width: "100%", maxWidth: "min(440px, 100%)", margin: "24px auto", padding: 16, boxSizing: "border-box" }}>
@@ -843,7 +902,7 @@ export default function Home() {
         <button style={{ ...smallBtn, marginTop: 12 }} onClick={() => checkAccount()}>
           🔄 Vérifier si le DG m'a réactivé
         </button>
-        <button style={{ ...smallBtn, marginTop: 8 }} onClick={() => setEcran("login")}>
+        <button style={{ ...smallBtn, marginTop: 8 }} onClick={seDeconnecter}>
           Se déconnecter
         </button>
       </div>
@@ -1129,7 +1188,7 @@ export default function Home() {
                 </div>
               </div>
             )}
-            <button type="button" style={{ ...smallBtn, marginTop: 8 }} onClick={() => setEcran("login")}>
+            <button type="button" style={{ ...smallBtn, marginTop: 8 }} onClick={seDeconnecter}>
               🔓 Se déconnecter
             </button>
           </div>
